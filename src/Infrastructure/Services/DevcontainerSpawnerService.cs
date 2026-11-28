@@ -3318,10 +3318,17 @@ DEVCONTAINER_EOF";
         // the image's PATH; `sudo npm install -g` would put a root-owned tree under
         // root's prefix instead, which vibecast's `claude update` on every first spawn
         // then fails to write to.
+        // Node 22, ikke 20: claude kræver Node 22+, og på en Node-20-base installerer
+        // npm tavst den sidste Node-20-kompatible udgivelse i stedet. Det koster mere end
+        // en gammel version — en gammel claude rammer ikke vibecasts auto-svar under
+        // onboarding, og så står jobbet parkeret på en prompt til idle-timeouten slår til.
+        // Runneren advarede allerede om det (AgenticsRunnerRunCommand.cs:2890); den
+        // advarsel gjaldt sin EGEN standard. Målt 28-11-2026 på pksorensen-kartoteket,
+        // hvor tre berigelseskort døde ens.
         const string defaultConfig = """
             {
               "name": "Agentics Runner",
-              "image": "mcr.microsoft.com/devcontainers/typescript-node:20",
+              "image": "mcr.microsoft.com/devcontainers/typescript-node:22",
               "features": {},
               "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux && sudo rm -rf /var/lib/apt/lists/* && sudo curl -fsSL -o /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(uname -m) && sudo chmod 755 /usr/local/bin/ttyd && npm install -g @anthropic-ai/claude-code",
               "remoteEnv": {}
@@ -3340,7 +3347,7 @@ DEVCONTAINER_EOF";
         else
         {
             _logger.LogInformation("Default devcontainer.json written to {WorkspaceFolder}/.devcontainer", workspaceFolder);
-            onProgress?.Invoke("Default devcontainer.json created (javascript-node:20 image)");
+            onProgress?.Invoke("Default devcontainer.json created (typescript-node:22 image)");
         }
     }
 
