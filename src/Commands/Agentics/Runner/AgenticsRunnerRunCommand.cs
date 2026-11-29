@@ -3375,18 +3375,37 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
                                 // Look at what is actually on screen before calling it a success:
                                 // a login gate, an OAuth paste prompt or a Press-Enter screen is
                                 // an agent waiting for a human, and no human is coming.
+                                // Resolve the pane the way the probe above finds it: by WINDOW NAME
+                                // across every session on the server. The agent pane lives in
+                                // vibecast's own session — not in the wrapper session this runner
+                                // created — so "{session}:main.0" names a window that never exists.
+                                // tmux answers "can't find window: main" on stderr, 2>/dev/null
+                                // swallowed it, and the empty capture then read as "nothing on
+                                // screen": a wedged agent was reported completed/success.
+                                // Measured 29-11-2026 — the wrapper session's only window is named
+                                // after its command ("sleep"), never "main".
+                                const string agentPaneTarget =
+                                    "$(tmux list-panes -a -F '#{window_name} #{pane_id}' 2>/dev/null"
+                                    + " | awk '$1==\"main\"{print $2; exit}')";
                                 var paneDump = await _spawnerService.ExecInContainerAsync(containerId,
-                                    $"tmux capture-pane -p -t {vibecastTmux}:main.0 2>/dev/null",
+                                    $"tmux capture-pane -p -t \"{agentPaneTarget}\" 2>&1",
                                     timeoutSeconds: 5, user: agentUser);
                                 var wedge = AgentPaneWedge.Detect(paneDump.Output);
                                 if (wedge != null)
                                 {
                                     _console.MarkupLine($"[red]Idle for {idleSec}s because {wedge.EscapeMarkup()} — failing the job.[/]");
-                                    _console.MarkupLine($"[yellow]Hint:[/] [dim]see the pane on the session page, or run `docker exec -u {(agentUser ?? "node").EscapeMarkup()} {containerId[..12]} tmux capture-pane -p -t {vibecastTmux}:main.0`.[/]");
+                                    _console.MarkupLine($"[yellow]Hint:[/] [dim]see the pane on the session page, or run `docker exec -u {(agentUser ?? "node").EscapeMarkup()} {containerId[..12]} sh -c 'tmux capture-pane -p -t \"{agentPaneTarget}\"'`.[/]");
                                     failureReason = $"agent idled on an interactive prompt: {wedge}";
                                 }
                                 else
                                 {
+                                    if (string.IsNullOrWhiteSpace(paneDump.Output))
+                                    {
+                                        // No pane text at all. Completing here is a guess, so say so
+                                        // in the log rather than letting the next silent miss look
+                                        // like a clean finish.
+                                        _console.MarkupLine("[yellow]Warning:[/] [dim]the agent pane could not be read, so the idle check had nothing to look at.[/]");
+                                    }
                                     _console.MarkupLine($"[yellow]Agent idle for {idleSec}s — completing job.[/]");
                                 }
                             }

@@ -71,4 +71,58 @@ public class AgentPaneWedgeTests
         AgentPaneWedge.Detect(null).Should().BeNull();
         AgentPaneWedge.Detect("   \n  ").Should().BeNull();
     }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void Detect_OAuthPasteScreen_AsClaudePrintsItToday_IsAWedge()
+    {
+        // Measured 29-11-2026 against claude 2.1.332 in a container with an empty
+        // credentials volume: the screen an unattended job comes to rest on. The wording
+        // is "Paste code here IF PROMPTED", so the signature has to be a substring of the
+        // line rather than the whole line. This is the pane behind the CRM enrichment job
+        // that ran 606s and was reported completed/success — the detector was right about
+        // this screen all along; the runner was capturing a window that did not exist.
+        const string pane = """
+            Welcome to Claude Code v2.1.332
+
+             Browser didn't open? Use the URL below to sign in (c to copy)
+             https://claude.ai/oauth/authorize?code=true&client_id=REDACTED
+
+             Hold Shift (Option in iTerm2, Fn in Terminal.app) while selecting to use your
+             terminal's native copy
+
+             Paste code here if prompted
+             ╭─────────────────────────────────────────────────────────────────────────────╮
+             │                                                                             │
+             ╰─────────────────────────────────────────────────────────────────────────────╯
+             Esc to go back
+            """;
+
+        AgentPaneWedge.Detect(pane).Should().Contain("OAuth");
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void Detect_ThemePicker_AsClaudePrintsItToday_IsAWedge()
+    {
+        // Measured 29-11-2026, same container: the FIRST screen a fresh volume stops on,
+        // before the login-method picker. vibecast auto-answers these gates, but an old
+        // claude gets answers that no longer match its menus, and then the job rests here.
+        const string pane = """
+            Welcome to Claude Code v2.1.332
+
+             Let's get started.
+
+             Choose the text style that looks best with your terminal
+             To change this later, run /theme
+
+             ❯ ✔ Auto (match terminal)
+                 Dark mode
+                 Light mode
+            """;
+
+        AgentPaneWedge.Detect(pane).Should().Contain("theme");
+    }
 }
