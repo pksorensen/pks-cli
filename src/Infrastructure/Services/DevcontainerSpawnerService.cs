@@ -3330,7 +3330,7 @@ DEVCONTAINER_EOF";
               "name": "Agentics Runner",
               "image": "mcr.microsoft.com/devcontainers/typescript-node:22",
               "features": {},
-              "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux && sudo rm -rf /var/lib/apt/lists/* && sudo curl -fsSL -o /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(uname -m) && sudo chmod 755 /usr/local/bin/ttyd && npm install -g @anthropic-ai/claude-code",
+              "postCreateCommand": "sudo apt-get update && sudo apt-get install -y --no-install-recommends tmux && sudo rm -rf /var/lib/apt/lists/* && sudo curl -fsSL --retry 5 --retry-all-errors --retry-delay 3 -o /usr/local/bin/ttyd https://github.com/tsl0922/ttyd/releases/download/1.7.7/ttyd.$(uname -m) && sudo chmod 755 /usr/local/bin/ttyd && (npm install -g @anthropic-ai/claude-code || (sleep 5 && npm install -g @anthropic-ai/claude-code))",
               "remoteEnv": {}
             }
             """;

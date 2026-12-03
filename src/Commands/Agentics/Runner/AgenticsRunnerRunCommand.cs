@@ -2070,6 +2070,15 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     _console.MarkupLine($"[yellow]Hint:[/] [dim]Docker is no longer reachable ({postFailureStatus.Reason.EscapeMarkup()}) — this looks like Docker went away mid-job rather than a build/config error. Future jobs will be left queued for a capable runner instead of claimed and failed.[/]");
                 }
 
+                // A spawn that failed in postCreateCommand still leaves a running container that
+                // carries the reuse labels. Left there, every retry would "reuse" it and die on the
+                // tools that were never installed — so a failed spawn never stays warm.
+                var halfBuilt = spawnResult.ContainerId ?? await FindContainerByLabelsAsync(
+                    $"pks.agentics.fingerprint={fingerprint}",
+                    $"pks.agentics.runner-instance={_runnerInstanceId}");
+                if (halfBuilt != null && await RemoveContainerByIdAsync(halfBuilt))
+                    _console.MarkupLine($"[grey]Removed half-built container {halfBuilt[..Math.Min(12, halfBuilt.Length)]} so the next job builds afresh.[/]");
+
                 ctx.FailureMessage = errorMsg;
                 return true;
             }
@@ -2834,6 +2843,10 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
             var missing = string.Join(", ", missingTools);
             _console.MarkupLine($"[red]Missing required tool(s) in container: {missing}. Cannot start the agent.[/]");
             _console.MarkupLine("[yellow]Hint:[/] [dim]install them in the devcontainer's postCreateCommand — the built-in fallback devcontainer installs tmux, ttyd and claude.[/]");
+            // Do not keep a container that cannot run an agent warm: the next job would reuse it
+            // and fail the same way. Removing it makes a retry rebuild (and rerun postCreateCommand).
+            if (await RemoveContainerByIdAsync(containerId))
+                _console.MarkupLine($"[grey]Removed container {containerId[..Math.Min(12, containerId.Length)]} — the next job builds a fresh one.[/]");
             await PatchJobStatusAsync(client, baseUrl, runId, job.Id, "completed", "failure", ct);
             await ReportJobResultAsync(registration, "failed", $"missing in container: {missing}", ct);
             return;
@@ -7486,6 +7499,30 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             await proc.WaitForExitAsync();
         }
         _console.MarkupLine("[dim]Claude plugin dir injected at /tmp/claude-plugin.[/]");
+    }
+
+    /// <summary>Force-removes a container (docker rm -f). True when docker reported success.</summary>
+    private static async Task<bool> RemoveContainerByIdAsync(string containerId)
+    {
+        try
+        {
+            var psi = new ProcessStartInfo("docker")
+            {
+                RedirectStandardOutput = true,
+                RedirectStandardError = true,
+                UseShellExecute = false,
+            };
+            psi.ArgumentList.Add("rm");
+            psi.ArgumentList.Add("-f");
+            psi.ArgumentList.Add(containerId);
+            using var proc = Process.Start(psi);
+            if (proc == null) return false;
+            await proc.StandardOutput.ReadToEndAsync();
+            await proc.StandardError.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            return proc.ExitCode == 0;
+        }
+        catch { return false; }
     }
 
     private static async Task<string?> FindContainerByLabelAsync(string labelFilter)
