@@ -966,6 +966,43 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// an image without node, or an unreadable config, leaves the dialog to vibecast.
     /// </para>
     /// </summary>
+    /// <summary>
+    /// Gives the agent a git credential helper inside the devcontainer itself. The clone script
+    /// resets <c>origin</c> to a credential-free URL, so a push from the job only works when git
+    /// can ask the runner's credential socket — and the scripts written during spawn land in the
+    /// bootstrap container that runs <c>devcontainer up</c>, not in this one. Done per job, warm
+    /// reuse included, because the token baked into the scripts belongs to one job. Best-effort:
+    /// a failure is reported and the job carries on, since many jobs never push.
+    /// </summary>
+    private async Task InstallGitCredentialHelperAsync(string containerId, string? agentUser, string? jobToken)
+    {
+        try
+        {
+            var install = await _spawnerService.ExecInContainerAsync(containerId,
+                GitCredentialHelperScript.InstallCommandFor(jobToken, agentUser),
+                timeoutSeconds: 15, user: "root");
+            if (!install.Success)
+            {
+                _console.MarkupLine($"[yellow]Warning:[/] [dim]could not write the git credential helper (exit {install.ExitCode}): {(install.Error ?? "").Trim().EscapeMarkup()}[/]");
+                return;
+            }
+
+            var configure = await _spawnerService.ExecInContainerAsync(containerId,
+                GitCredentialHelperScript.ConfigureCommand, timeoutSeconds: 15, user: agentUser);
+            if (!configure.Success)
+            {
+                _console.MarkupLine($"[yellow]Warning:[/] [dim]could not configure git's credential.helper (exit {configure.ExitCode}): {(configure.Error ?? "").Trim().EscapeMarkup()}[/]");
+                return;
+            }
+
+            _console.MarkupLine($"[dim]git credential helper installed for {(agentUser ?? "<image default>").EscapeMarkup()}: {GitCredentialHelperScript.HelperPath}[/]");
+        }
+        catch (Exception ex)
+        {
+            _console.MarkupLine($"[yellow]Warning:[/] [dim]git credential helper skipped: {ex.Message.EscapeMarkup()}[/]");
+        }
+    }
+
     private async Task SeedWorkspaceTrustAsync(string containerId, string workspaceFolder, string? agentUser, CancellationToken ct)
     {
         var cfgDir = ClaudeCredentialVolumes.MountTarget;
@@ -2273,6 +2310,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // volume to the remote user, so whoever owns the checkout is who should be running in it.
         agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, agentUser);
         _console.MarkupLine($"[dim]Agent runs as: [cyan]{(agentUser ?? "<image default>").EscapeMarkup()}[/][/]");
+        await InstallGitCredentialHelperAsync(containerId, agentUser, jobToken);
 
         // localhost on the host is not localhost inside the container.
         // host.docker.internal only resolves on Docker Desktop (mac/win); on plain

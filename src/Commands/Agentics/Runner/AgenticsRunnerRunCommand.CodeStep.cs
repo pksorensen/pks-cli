@@ -204,6 +204,7 @@ public partial class AgenticsRunnerRunCommand
         {
             var workspaceFolder = $"/workspaces/{container.SpawnOptions!.ProjectName}";
             var agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, container.AgentUser);
+            await InstallGitCredentialHelperAsync(containerId, agentUser, container.JobToken);
 
             var home = await _spawnerService.ExecInContainerAsync(containerId,
                 "printf %s \"$HOME\"", timeoutSeconds: 10, user: agentUser);

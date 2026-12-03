@@ -82,6 +82,46 @@ public static class GitCredentialHelperScript
 
     public const string UseHttpPathConfigArgs = "config --global credential.useHttpPath true";
 
+    /// <summary>
+    /// What a container user name may look like before it goes into a shell command. Comes from
+    /// the devcontainer CLI or from <c>stat -c %U</c> on the workspace, so in practice it is
+    /// <c>node</c> or <c>vscode</c>; anything else is refused rather than quoted.
+    /// </summary>
+    private static readonly Regex UserShape = new(@"\A[A-Za-z_][A-Za-z0-9_.\-]*\$?\z");
+
+    /// <summary>
+    /// Writes the askpass and helper scripts into a job's devcontainer. Run as root: the paths
+    /// live in /tmp, where a warm container may still hold last job's copies, and those are
+    /// removed first so a planted symlink cannot redirect a root write. The files then go to
+    /// <paramref name="owner"/> at 0700, since they carry the job token; with no owner known
+    /// they stay world-executable so whichever user the image defaults to can run them.
+    /// Rewritten on every job, warm reuse included, because the baked token is per job.
+    /// </summary>
+    public static string InstallCommandFor(string? jobToken, string? owner)
+    {
+        if (!string.IsNullOrWhiteSpace(owner) && !UserShape.IsMatch(owner))
+            throw new ArgumentException("Container user name has an unexpected shape.", nameof(owner));
+
+        var askpass = Encode(AskpassFor(jobToken));
+        var helper = Encode(CredentialHelperFor(jobToken));
+        var finish = string.IsNullOrWhiteSpace(owner)
+            ? $"chmod 755 {AskpassPath} {HelperPath}"
+            : $"chown {owner} {AskpassPath} {HelperPath} && chmod 700 {AskpassPath} {HelperPath}";
+
+        return
+            $"rm -f {AskpassPath} {HelperPath} && " +
+            $"echo {askpass} | base64 -d > {AskpassPath} && " +
+            $"echo {helper} | base64 -d > {HelperPath} && " +
+            finish;
+    }
+
+    /// <summary>
+    /// Run as the agent user, so it lands in that user's ~/.gitconfig. --replace-all because an
+    /// image may already carry several helpers, and plain set refuses to overwrite a multi-value.
+    /// </summary>
+    public static string ConfigureCommand =>
+        $"git config --global --replace-all credential.helper {HelperPath} && git {UseHttpPathConfigArgs}";
+
     public static string Encode(string script) =>
         Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(script));
 }
