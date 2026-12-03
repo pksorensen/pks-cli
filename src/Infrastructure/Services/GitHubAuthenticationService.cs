@@ -97,6 +97,15 @@ public interface IGitHubAuthenticationService
     /// </summary>
     Task<GitHubTokenValidation> ValidateStoredTokenAsync(
         string? associatedUser = null, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// The HTTP status GitHub answers for <c>GET /repos/{owner}/{repo}</c> with the stored token, so a
+    /// command can check repository access without holding the credential. Null when nothing is
+    /// stored or GitHub could not be reached.
+    /// </summary>
+    Task<int?> GetRepositoryAccessStatusAsync(
+        string owner, string repo, string? associatedUser = null, CancellationToken cancellationToken = default)
+        => Task.FromResult<int?>(null);
 }
 
 /// <summary>
@@ -511,6 +520,26 @@ public class GitHubAuthenticationService : IGitHubAuthenticationService
         }
 
         return await ValidateTokenAsync(stored.AccessToken.Reveal()!, cancellationToken);
+    }
+
+    public async Task<int?> GetRepositoryAccessStatusAsync(
+        string owner, string repo, string? associatedUser = null, CancellationToken cancellationToken = default)
+    {
+        var stored = await GetStoredTokenAsync(associatedUser);
+        if (stored is null || !stored.AccessToken.HasValue) return null;
+        try
+        {
+            using var request = new HttpRequestMessage(HttpMethod.Get,
+                $"{_config.ApiBaseUrl}/repos/{Uri.EscapeDataString(owner)}/{Uri.EscapeDataString(repo)}");
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", stored.AccessToken.Reveal());
+            request.Headers.UserAgent.ParseAdd(_config.UserAgent);
+            using var response = await _httpClient.SendAsync(request, cancellationToken);
+            return (int)response.StatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return null;
+        }
     }
 
     public async Task<bool> ClearStoredTokenAsync(string? associatedUser = null)

@@ -360,23 +360,16 @@ public class AgenticsRunnerRegisterCommand(
         if (parsed == null) return;
         var (repoOwner, repoName) = parsed.Value;
 
-        var storedToken = await githubAuth.GetStoredTokenAsync();
-        if (storedToken?.AccessToken == null) return;
+        // The service holds the credential: interpolating SecretValue here sent "Bearer ***"
+        // and every repo looked inaccessible.
+        var status = await githubAuth.GetRepositoryAccessStatusAsync(repoOwner, repoName);
+        if (status == null) return; // nothing stored, or GitHub unreachable — skip silently
 
         console.WriteLine();
-
-        bool hasAccess;
-        try
+        var hasAccess = status is >= 200 and < 300;
+        if (status == 401)
         {
-            using var http = new HttpClient();
-            http.DefaultRequestHeaders.Add("Authorization", $"Bearer {storedToken.AccessToken}");
-            http.DefaultRequestHeaders.Add("User-Agent", "PKS-CLI/1.0");
-            var res = await http.GetAsync($"https://api.github.com/repos/{repoOwner}/{repoName}");
-            hasAccess = res.IsSuccessStatusCode;
-        }
-        catch
-        {
-            // Network issue — skip silently
+            console.MarkupLine("[yellow]The stored GitHub login was rejected (401). Run 'pks github init --force' and re-run 'pks agentics runner register'.[/]");
             return;
         }
 
