@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.24.0](https://github.com/pksorensen/pks-cli/compare/v7.23.0...v7.24.0) (2026-12-04)
+
+
+### Features
+
+* **ms-graph:** named profiles, so a second tenant no longer replaces the first ([eb0cf52](https://github.com/pksorensen/pks-cli/commit/eb0cf52badfd2142604b6a20502ff85d55bafc3b))
+
+
+### Bug Fixes
+
+* **brain:** daemon pushes at the level it exported ([2a53976](https://github.com/pksorensen/pks-cli/commit/2a53976ee3f7d0f61944cb080229c9b92b889273))
+* **runner:** a job's git.agentics.dk repo gets its own token, never the operator's GitHub token ([be2ea7f](https://github.com/pksorensen/pks-cli/commit/be2ea7f13a70110c342f266db52672faefb2228e))
+
 ## [7.23.0](https://github.com/pksorensen/pks-cli/compare/v7.22.0...v7.23.0) (2026-12-04)
 
 
