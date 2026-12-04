@@ -23,6 +23,16 @@ public interface IMsGraphAuthenticationService
     Task<MsGraphDeviceAuthStatus> PollForAuthenticationAsync(string deviceCode, CancellationToken ct = default);
 
     /// <summary>
+    /// Builds the /authorize URL for a browser sign-in (authorization code + PKCE)
+    /// </summary>
+    string BuildAuthorizationUrl(string[] scopes, string redirectUri, string codeChallenge, string state);
+
+    /// <summary>
+    /// Redeems an authorization code from a browser sign-in for tokens (public client, PKCE)
+    /// </summary>
+    Task<MsGraphDeviceAuthStatus> ExchangeAuthorizationCodeAsync(string code, string redirectUri, string codeVerifier, string[] scopes, CancellationToken ct = default, string? clientSecret = null);
+
+    /// <summary>
     /// Performs complete device code flow authentication with progress reporting
     /// </summary>
     Task<MsGraphDeviceAuthStatus> AuthenticateAsync(string[]? scopes = null, IProgress<MsGraphAuthProgress>? progressCallback = null, CancellationToken ct = default);
@@ -71,6 +81,18 @@ public interface IMsGraphAuthenticationService
     /// Loads persisted client_id and tenant_id configuration
     /// </summary>
     Task<MsGraphAuthConfig?> LoadConfigAsync();
+
+    /// <summary>
+    /// The client secret for the profile in use: PKS_MSGRAPH_CLIENT_SECRET, else the one
+    /// stored when the profile signed in. Null for a public client.
+    /// </summary>
+    Task<string?> GetClientSecretAsync();
+
+    /// <summary>
+    /// Keep (or, given null, forget) the client secret the profile signed in with, so a
+    /// confidential-client app registration can refresh without the environment variable.
+    /// </summary>
+    Task StoreClientSecretAsync(string? clientSecret);
 }
 
 /// <summary>
@@ -78,8 +100,10 @@ public interface IMsGraphAuthenticationService
 /// </summary>
 public class MsGraphAuthenticationService : IMsGraphAuthenticationService
 {
-    private const string TokenStorageKey = "msgraph.auth.token";
-    private const string ConfigStorageKey = "msgraph.auth.config";
+    // Keys follow the profile in use (MsGraphProfile); no profile is the original keys.
+    private static string TokenStorageKey => MsGraphProfile.TokenKey(MsGraphProfile.Current);
+    private static string ConfigStorageKey => MsGraphProfile.ConfigKey(MsGraphProfile.Current);
+    private static string ClientSecretStorageKey => MsGraphProfile.ClientSecretKey(MsGraphProfile.Current);
 
     private readonly HttpClient _httpClient;
     private readonly IConfigurationService _configurationService;
@@ -144,6 +168,84 @@ public class MsGraphAuthenticationService : IMsGraphAuthenticationService
         catch (HttpRequestException ex)
         {
             throw new InvalidOperationException($"Failed to initiate device code flow: {ex.Message}", ex);
+        }
+    }
+
+    public string BuildAuthorizationUrl(string[] scopes, string redirectUri, string codeChallenge, string state)
+    {
+        var query = string.Join("&", new[]
+        {
+            ("client_id", _config.ClientId),
+            ("response_type", "code"),
+            ("redirect_uri", redirectUri),
+            ("response_mode", "query"),
+            ("scope", string.Join(" ", scopes)),
+            ("state", state),
+            ("code_challenge", codeChallenge),
+            ("code_challenge_method", "S256"),
+            ("prompt", "select_account")
+        }.Select(p => $"{p.Item1}={Uri.EscapeDataString(p.Item2)}"));
+        return $"{_config.AuthorizeUrl}?{query}";
+    }
+
+    public async Task<MsGraphDeviceAuthStatus> ExchangeAuthorizationCodeAsync(string code, string redirectUri, string codeVerifier, string[] scopes, CancellationToken ct = default, string? clientSecret = null)
+    {
+        var fields = new List<KeyValuePair<string, string>>
+        {
+            new KeyValuePair<string, string>("client_id", _config.ClientId),
+            new KeyValuePair<string, string>("grant_type", "authorization_code"),
+            new KeyValuePair<string, string>("code", code),
+            new KeyValuePair<string, string>("redirect_uri", redirectUri),
+            new KeyValuePair<string, string>("code_verifier", codeVerifier),
+            new KeyValuePair<string, string>("scope", string.Join(" ", scopes))
+        };
+        // Only when the app registration treats the redirect as a confidential "Web" client.
+        if (!string.IsNullOrEmpty(clientSecret))
+            fields.Add(new KeyValuePair<string, string>("client_secret", clientSecret));
+        var requestBody = new FormUrlEncodedContent(fields);
+
+        try
+        {
+            var response = await _httpClient.PostAsync(_config.TokenUrl, requestBody, ct);
+            var responseJson = await response.Content.ReadAsStringAsync(ct);
+
+            if (response.IsSuccessStatusCode)
+            {
+                var tokenResponse = JsonSerializer.Deserialize<MsGraphTokenResponse>(responseJson, _jsonOptions);
+                if (tokenResponse != null && !string.IsNullOrEmpty(tokenResponse.AccessToken))
+                {
+                    return new MsGraphDeviceAuthStatus
+                    {
+                        IsAuthenticated = true,
+                        AccessToken = tokenResponse.AccessToken,
+                        RefreshToken = tokenResponse.RefreshToken,
+                        Scopes = tokenResponse.Scope?.Split(' ', StringSplitOptions.RemoveEmptyEntries) ?? Array.Empty<string>(),
+                        ExpiresAt = tokenResponse.ExpiresIn.HasValue
+                            ? DateTime.UtcNow.AddSeconds(tokenResponse.ExpiresIn.Value)
+                            : null,
+                        CheckedAt = DateTime.UtcNow
+                    };
+                }
+            }
+
+            var errorResponse = ParseErrorResponse(responseJson);
+            return new MsGraphDeviceAuthStatus
+            {
+                IsAuthenticated = false,
+                Error = errorResponse.error,
+                ErrorDescription = errorResponse.errorDescription,
+                CheckedAt = DateTime.UtcNow
+            };
+        }
+        catch (HttpRequestException ex)
+        {
+            return new MsGraphDeviceAuthStatus
+            {
+                IsAuthenticated = false,
+                Error = "http_error",
+                ErrorDescription = ex.Message,
+                CheckedAt = DateTime.UtcNow
+            };
         }
     }
 
@@ -487,13 +589,21 @@ public class MsGraphAuthenticationService : IMsGraphAuthenticationService
 
         try
         {
-            var requestBody = new FormUrlEncodedContent(new[]
+            var fields = new List<KeyValuePair<string, string>>
             {
                 new KeyValuePair<string, string>("client_id", _config.ClientId),
                 new KeyValuePair<string, string>("grant_type", "refresh_token"),
                 new KeyValuePair<string, string>("refresh_token", storedToken.RefreshToken),
                 new KeyValuePair<string, string>("scope", string.Join(" ", storedToken.Scopes))
-            });
+            };
+            // Same rule as the browser sign-in: an app registration with its redirect under
+            // "Web" is a confidential client, and Entra wants the secret on refresh too
+            // (AADSTS7000218 without it). The environment wins; otherwise the secret the
+            // profile signed in with, kept in the secret store by 'ms-graph register'.
+            var secret = await GetClientSecretAsync();
+            if (!string.IsNullOrEmpty(secret))
+                fields.Add(new KeyValuePair<string, string>("client_secret", secret));
+            var requestBody = new FormUrlEncodedContent(fields);
 
             var response = await _httpClient.PostAsync(_config.TokenUrl, requestBody);
             var content = await response.Content.ReadAsStringAsync();
@@ -605,6 +715,33 @@ public class MsGraphAuthenticationService : IMsGraphAuthenticationService
         {
             return null;
         }
+    }
+
+    public async Task<string?> GetClientSecretAsync()
+    {
+        var fromEnv = Environment.GetEnvironmentVariable("PKS_MSGRAPH_CLIENT_SECRET");
+        if (!string.IsNullOrEmpty(fromEnv)) return fromEnv;
+        try
+        {
+            var stored = await _secrets.RevealAsync(ClientSecretStorageKey);
+            return string.IsNullOrEmpty(stored) ? null : stored;
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    public async Task StoreClientSecretAsync(string? clientSecret)
+    {
+        if (string.IsNullOrEmpty(clientSecret))
+        {
+            // A sign-in without a secret is a public client; a secret left from an
+            // earlier sign-in would only be sent to an app that no longer wants it.
+            try { await _configurationService.DeleteAsync(ClientSecretStorageKey); } catch { }
+            return;
+        }
+        await _configurationService.SetAsync(ClientSecretStorageKey, clientSecret, global: true, encrypt: false);
     }
 
     private async Task EnsureConfigLoadedAsync()

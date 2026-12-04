@@ -1894,7 +1894,11 @@ app.Configure(config =>
         msgraph.AddCommand<PKS.Commands.MsGraph.MsGraphRegisterCommand>("register")
             .WithDescription("Authenticate with Microsoft Graph using device code flow")
             .WithExample(new[] { "ms-graph", "register", "--client-id", "your-client-id", "--tenant-id", "your-tenant-id" })
-            .WithExample(new[] { "ms-graph", "register" });
+            .WithExample(new[] { "ms-graph", "register" })
+            .WithExample(new[] { "ms-graph", "register", "--profile", "kjeldager", "--client-id", "your-client-id", "--tenant-id", "your-tenant-id" });
+
+        msgraph.AddCommand<PKS.Commands.MsGraph.MsGraphListCommand>("list")
+            .WithDescription("List the Microsoft Graph sign-ins (profiles) pks holds");
     });
 
     // Add email branch command

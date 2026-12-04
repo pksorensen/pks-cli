@@ -14,6 +14,7 @@ public class MsGraphAuthConfig
     public string[] DefaultScopes { get; set; } = { "https://graph.microsoft.com/Mail.Read", "https://graph.microsoft.com/Mail.Read.Shared", "https://graph.microsoft.com/Mail.ReadBasic", "https://graph.microsoft.com/User.Read", "offline_access" };
     public string DeviceCodeUrl => $"https://login.microsoftonline.com/{TenantId}/oauth2/v2.0/devicecode";
     public string TokenUrl => $"https://login.microsoftonline.com/{TenantId}/oauth2/v2.0/token";
+    public string AuthorizeUrl => $"https://login.microsoftonline.com/{TenantId}/oauth2/v2.0/authorize";
     public string GraphBaseUrl { get; set; } = "https://graph.microsoft.com/v1.0";
     public int PollingIntervalSeconds { get; set; } = 5;
     public int MaxPollingAttempts { get; set; } = 120;

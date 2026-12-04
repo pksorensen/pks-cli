@@ -63,6 +63,7 @@ public class EmailDraftCommand : AsyncCommand<EmailDraftCommand.Settings>
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings)
     {
+        MsGraphProfile.Select(settings.Profile);
         var letters = new List<LetterFile>();
 
         try
@@ -205,7 +206,7 @@ public class EmailDraftCommand : AsyncCommand<EmailDraftCommand.Settings>
     {
         var token = await _authService.GetStoredTokenAsync();
         if (token == null)
-            return "Not signed in. Run 'pks ms-graph register' first.";
+            return $"Not signed in. Run '{MsGraphProfile.RegisterHint()}' first.";
 
         var scopes = token.Scopes ?? Array.Empty<string>();
 

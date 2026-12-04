@@ -124,9 +124,10 @@ public class EmailExportCommand : Command<EmailExportCommand.Settings>
 
     private async Task<int> ExecuteAsync(Settings settings)
     {
+        PKS.Infrastructure.Services.MsGraphProfile.Select(settings.Profile);
         if (!await _authService.IsAuthenticatedAsync())
         {
-            _console.MarkupLine("[red]Not authenticated. Run [bold]pks ms-graph register[/] first.[/]");
+            _console.MarkupLine($"[red]Not authenticated. Run [bold]{Markup.Escape(PKS.Infrastructure.Services.MsGraphProfile.RegisterHint())}[/] first.[/]");
             return 1;
         }
 
