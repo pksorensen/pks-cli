@@ -161,4 +161,19 @@ public class ClaudeCredentialVolumesTests
 
         ClaudeCredentialVolumes.BuildMountArg(name).Should().Contain($"source={expectedVolume},");
     }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void ResolveVolumeName_WithASponsor_SharesTheSponsorsLogin_ExceptForTaskScope()
+    {
+        ClaudeCredentialVolumes.ResolveVolumeName("kunde-a", "hjemmeside", "arvoworks", null, null)
+            .Should().Be("pks-claude-arvoworks");
+        ClaudeCredentialVolumes.ResolveVolumeName("kunde-b", "hjemmeside", "arvoworks", null, "project")
+            .Should().Be("pks-claude-arvoworks");
+        ClaudeCredentialVolumes.ResolveVolumeName("kunde-a", "hjemmeside", "arvoworks", "t1", "task")
+            .Should().Be("pks-claude-kunde-a-hjemmeside-task-t1");
+        ClaudeCredentialVolumes.ResolveVolumeName("kunde-a", "hjemmeside", null, null, null)
+            .Should().Be("pks-claude-kunde-a-hjemmeside");
+    }
 }

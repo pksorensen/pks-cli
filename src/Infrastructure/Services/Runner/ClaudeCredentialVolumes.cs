@@ -37,6 +37,21 @@ public static class ClaudeCredentialVolumes
     }
 
     /// <summary>
+    /// <see cref="ResolveVolumeName"/> for a registration that may belong to a sponsor's host
+    /// runner. With a <paramref name="sponsor"/>, every scope but "task" maps to the sponsor's
+    /// runner-wide volume <c>pks-claude-{sponsor}</c>: the sponsor signs Claude in once, and each
+    /// new customer owner it provisions runs on that login instead of on an empty volume.
+    /// </summary>
+    public static string ResolveVolumeName(string owner, string project, string? sponsor, string? taskId, string? scope)
+    {
+        if (string.IsNullOrWhiteSpace(sponsor)) return ResolveVolumeName(owner, project, taskId, scope);
+        var isTask = string.Equals(scope, "task", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(taskId);
+        return isTask
+            ? ResolveVolumeName(owner, project, taskId, "task")
+            : ResolveVolumeName(sponsor, project, taskId, "runner");
+    }
+
+    /// <summary>
     /// Where the credentials volume is mounted inside a job devcontainer, and the value exported as
     /// <c>CLAUDE_CONFIG_DIR</c> so the agent looks there.
     ///

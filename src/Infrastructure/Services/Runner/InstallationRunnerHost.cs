@@ -124,8 +124,7 @@ public sealed class InstallationRunnerHost
 {
     public static readonly TimeSpan ReconcileInterval = TimeSpan.FromSeconds(60);
 
-    private readonly InstallationContext _installation;
-    private readonly IManagedRunnerControlClient _control;
+    private readonly IHostProjectSource _source;
     private readonly IAgenticsRunnerConfigurationService _registrations;
     private readonly IProjectRunnerLauncher _launcher;
     private readonly Action<string> _log;
@@ -137,9 +136,18 @@ public sealed class InstallationRunnerHost
         IAgenticsRunnerConfigurationService registrations,
         IProjectRunnerLauncher launcher,
         Action<string> log)
+        : this(new InstallationProjectSource(installation, control), registrations, launcher, log)
     {
-        _installation = installation;
-        _control = control;
+    }
+
+    /// <summary>Any source of projects — an installation, or a sponsor (<c>runner run --sponsor</c>).</summary>
+    public InstallationRunnerHost(
+        IHostProjectSource source,
+        IAgenticsRunnerConfigurationService registrations,
+        IProjectRunnerLauncher launcher,
+        Action<string> log)
+    {
+        _source = source;
         _registrations = registrations;
         _launcher = launcher;
         _log = log;
@@ -149,7 +157,7 @@ public sealed class InstallationRunnerHost
 
     public async Task RunAsync(CancellationToken ct)
     {
-        _log($"Host runner for installation {_installation.Id}: platform {_installation.Server}, runner traffic via {_installation.ApiBase}");
+        _log($"Host runner for {_source.Description}");
         try
         {
             while (!ct.IsCancellationRequested)
@@ -176,7 +184,7 @@ public sealed class InstallationRunnerHost
     /// <summary>One pass: bring the set of running project runners in line with the platform.</summary>
     public async Task ReconcileOnceAsync(CancellationToken ct)
     {
-        var projects = await _control.ListProjectsAsync(_installation, ct);
+        var projects = await _source.ListProjectsAsync(ct);
         var wanted = projects.ToDictionary(p => Key(p.Owner, p.Project), StringComparer.OrdinalIgnoreCase);
 
         foreach (var key in _running.Keys.Where(k => !wanted.ContainsKey(k)).ToList())
@@ -207,13 +215,13 @@ public sealed class InstallationRunnerHost
 
             if (registration == null || crashed || string.IsNullOrEmpty(registration.Token))
             {
-                registration = await _control.BootstrapAsync(_installation, project.Owner, project.Project, ct);
+                registration = await _source.BootstrapAsync(project.Owner, project.Project, ct);
                 await _registrations.AddRegistrationAsync(registration);
                 _log($"{key}: registered as {registration.Name}");
             }
-            else if (!string.Equals(registration.InternalServer, _installation.InternalServer, StringComparison.OrdinalIgnoreCase))
+            else if (!string.Equals(registration.InternalServer, _source.InternalServer, StringComparison.OrdinalIgnoreCase))
             {
-                registration.InternalServer = _installation.InternalServer;
+                registration.InternalServer = _source.InternalServer;
                 await _registrations.AddRegistrationAsync(registration);
             }
 
@@ -222,8 +230,11 @@ public sealed class InstallationRunnerHost
         }
     }
 
+    // Same server AND same sponsor: a project someone registered here by hand (no sponsor) keeps
+    // its own registration rather than being repointed at the sponsor's credentials.
     private bool IsOurs(AgenticsRunnerRegistration registration) =>
-        string.Equals(registration.Server.TrimEnd('/'), _installation.Server.TrimEnd('/'), StringComparison.OrdinalIgnoreCase);
+        string.Equals(registration.Server.TrimEnd('/'), _source.Server.TrimEnd('/'), StringComparison.OrdinalIgnoreCase)
+        && string.Equals(registration.Sponsor ?? "", (_source as SponsorProjectSource)?.Sponsor ?? "", StringComparison.OrdinalIgnoreCase);
 
     private async Task StopAllAsync()
     {

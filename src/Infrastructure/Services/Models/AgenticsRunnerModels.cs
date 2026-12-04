@@ -47,6 +47,14 @@ public class AgenticsRunnerRegistration
     public DateTime RegisteredAt { get; set; }
 
     /// <summary>
+    /// Set when a sponsor's host runner (<c>runner run --sponsor</c>) created this registration for
+    /// one of the owners it serves. Jobs then use the sponsor's Claude credentials volume
+    /// (<c>pks-claude-{sponsor}</c>) instead of a per-project one that a new customer's project
+    /// would have empty. Null for every other registration.
+    /// </summary>
+    public string? Sponsor { get; set; }
+
+    /// <summary>
     /// Operator-configured capability/chat-model/label overrides for this registration, set by
     /// <c>agentics runner start</c>'s interactive first-run configuration (or <c>--configure</c>).
     /// Null means "never configured" -- every field defaults to auto/probe-decides behavior, and

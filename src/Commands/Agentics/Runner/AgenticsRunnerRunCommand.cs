@@ -182,6 +182,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         [Description("Agentics server URL (falls back to AGENTIC_SERVER env, then agentics.dk). Used when auto-registering with --project.")]
         public string? Server { get; set; }
 
+        [CommandOption("--sponsor <OWNER>")]
+        [Description("Serve a sponsor: its own projects plus every owner its integration app provisioned (e.g. arvo.works' customers), one child runner per project, new ones picked up within a minute. Sign in as the sponsor account with `pks agentics init` first. Cannot be combined with --project.")]
+        public string? Sponsor { get; set; }
+
         [CommandOption("--git-user-name <NAME>")]
         [Description("Git user.name to configure inside the devcontainer (default: si-14x)")]
         public string? GitUserName { get; set; }
@@ -246,6 +250,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     private readonly ILocalRunnerStore? _localRunners;
     private readonly ILocalRunnerSupervisor? _localSupervisor;
 
+    /// <summary>The signed-in user, for <c>--sponsor</c>. Optional like the rest of the tail.</summary>
+    private readonly PKS.Infrastructure.Services.Agentics.IAgenticsAuthService? _agenticsAuth;
+
     public AgenticsRunnerRunCommand(
         IAgenticsRunnerConfigurationService configService,
         IDevcontainerSpawnerService spawnerService,
@@ -268,7 +275,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         PKS.Infrastructure.Services.Acs.IAcsSmsService? acsSms = null,
         PKS.Infrastructure.Services.Providers.IProviderApiKeyService? providerKeys = null,
         ILocalRunnerStore? localRunners = null,
-        ILocalRunnerSupervisor? localSupervisor = null)
+        ILocalRunnerSupervisor? localSupervisor = null,
+        PKS.Infrastructure.Services.Agentics.IAgenticsAuthService? agenticsAuth = null)
     {
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _spawnerService = spawnerService ?? throw new ArgumentNullException(nameof(spawnerService));
@@ -294,6 +302,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         _providerKeys = providerKeys;
         _localRunners = localRunners;
         _localSupervisor = localSupervisor;
+        _agenticsAuth = agenticsAuth;
     }
 
     public override int Execute(CommandContext context, Settings settings)
@@ -308,6 +317,25 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             DisplayBanner();
 
             // Reap what the previous runner could not. A runner killed by a reboot never reaches its
+            if (!string.IsNullOrWhiteSpace(settings.Sponsor))
+            {
+                if (!string.IsNullOrEmpty(settings.Project))
+                {
+                    _console.MarkupLine("[red]--sponsor and --project cannot be combined:[/] the sponsor's runner starts one runner per project itself.");
+                    return 1;
+                }
+                if (_agenticsAuth is null)
+                {
+                    _console.MarkupLine("[red]Sign-in service unavailable in this build.[/]");
+                    return 1;
+                }
+                var sponsorServer = settings.Server
+                    ?? Environment.GetEnvironmentVariable("AGENTICS_SERVER")
+                    ?? Environment.GetEnvironmentVariable("AGENTIC_SERVER")
+                    ?? "agentics.dk";
+                return await SponsorRunnerMode.RunAsync(settings.Sponsor.Trim(), sponsorServer, _agenticsAuth, _configService, _console);
+            }
+
             // On a self-hosted box the installer describes the installation in the environment; with
             // no --project, this process is the host runner for every project there.
             if (string.IsNullOrEmpty(settings.Project) && InstallationContext.FromEnvironment() is { } installation)
@@ -1934,7 +1962,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // project / runner) controls how broadly the credentials are shared — see ADR 0004.
         var (patchedFiles, claudeVolumeName) = PatchDevcontainerVolumes(
             spawnOptions.InlineDevcontainerFiles, registration.Owner, registration.Project,
-            taskId, job.AgentDef?.ClaudeCredentialsScope);
+            registration.Sponsor, taskId, job.AgentDef?.ClaudeCredentialsScope);
         spawnOptions.InlineDevcontainerFiles = patchedFiles;
         // The rewrite above only reaches operator-supplied inline files. Hand the resolved name to
         // the spawner as well, so a job that gets its devcontainer from a curated template, from the
@@ -7323,13 +7351,13 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     /// Returns the (possibly patched) file map AND the chosen volume name so the caller can log it.
     /// </summary>
     private static (Dictionary<string, string>? Files, string VolumeName) PatchDevcontainerVolumes(
-        Dictionary<string, string>? files, string owner, string project, string? taskId, string? scope)
+        Dictionary<string, string>? files, string owner, string project, string? sponsor, string? taskId, string? scope)
     {
         // Naming rules now live in ClaudeCredentialVolumes (docs/remote-runner-targets-plan.md
         // Phase 5, work item 1) so the SSH-handoff pre-flight / runner status / runner claude-login
         // commands resolve the exact same volume name this method does.
         var stableVolume = PKS.Infrastructure.Services.Runner.ClaudeCredentialVolumes.ResolveVolumeName(
-            owner, project, taskId, scope);
+            owner, project, sponsor, taskId, scope);
 
         if (files == null) return (null, stableVolume);
         var patched = new Dictionary<string, string>(files);

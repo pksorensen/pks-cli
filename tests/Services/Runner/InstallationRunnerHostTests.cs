@@ -198,6 +198,127 @@ public class InstallationRunnerHostTests
             .ApiBase.Should().Be("http://127.0.0.1:3000");
     }
 
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task SponsorSource_CallsTheSponsorEndpoint_AsTheUser_AndMarksRegistrationsWithTheSponsor()
+    {
+        var auth = new Mock<PKS.Infrastructure.Services.Agentics.IAgenticsAuthService>();
+        auth.Setup(a => a.GetUserTokenAsync(It.IsAny<string>(), null)).ReturnsAsync("user.jwt");
+        var handler = new RecordingHandler(request => request.Method == HttpMethod.Get
+            ? """{"projects":[{"owner":"kunde-a","project":"hjemmeside"}]}"""
+            : """{"id":"r1","name":"Sponsor-runner (arvoworks)","token":"runner-token"}""");
+        var source = new SponsorProjectSource(new HttpClient(handler), auth.Object, "agentics.dk", "arvoworks");
+
+        var projects = await source.ListProjectsAsync(default);
+        var registration = await source.BootstrapAsync("kunde-a", "hjemmeside", default);
+
+        projects.Should().ContainSingle().Which.Owner.Should().Be("kunde-a");
+        handler.Requests.Should().AllSatisfy(r =>
+        {
+            r.Uri.Should().Be("https://agentics.dk/api/v1/sponsors/arvoworks/runners");
+            r.Authorization.Should().Be("Bearer user.jwt");
+        });
+        handler.Requests[1].Body.Should().Be("""{"owner":"kunde-a","project":"hjemmeside"}""");
+        registration.Should().BeEquivalentTo(new
+        {
+            Id = "r1",
+            Token = "runner-token",
+            Owner = "kunde-a",
+            Project = "hjemmeside",
+            Server = "https://agentics.dk",
+            Sponsor = "arvoworks",
+        });
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task SponsorSource_RefreshesOnce_WhenTheUserTokenIsRejected()
+    {
+        var auth = new Mock<PKS.Infrastructure.Services.Agentics.IAgenticsAuthService>();
+        auth.Setup(a => a.GetUserTokenAsync(It.IsAny<string>(), null)).ReturnsAsync("stale.jwt");
+        auth.Setup(a => a.ForceRefreshAsync(It.IsAny<CancellationToken>())).ReturnsAsync("fresh.jwt");
+        var handler = new StatusHandler(request =>
+            request.Headers.Authorization?.Parameter == "fresh.jwt"
+                ? (HttpStatusCode.OK, """{"projects":[]}""")
+                : (HttpStatusCode.Unauthorized, "{}"));
+        var source = new SponsorProjectSource(new HttpClient(handler), auth.Object, "https://agentics.dk", "arvoworks");
+
+        var projects = await source.ListProjectsAsync(default);
+
+        projects.Should().BeEmpty();
+        handler.Calls.Should().Be(2);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task SponsorSource_SaysWhoToSignInAs_WhenTheAccountDoesNotHoldTheSponsor()
+    {
+        var auth = new Mock<PKS.Infrastructure.Services.Agentics.IAgenticsAuthService>();
+        auth.Setup(a => a.GetUserTokenAsync(It.IsAny<string>(), null)).ReturnsAsync("someone-else.jwt");
+        var handler = new StatusHandler(_ => (HttpStatusCode.Forbidden, """{"error":"forbidden"}"""));
+        var source = new SponsorProjectSource(new HttpClient(handler), auth.Object, "https://agentics.dk", "arvoworks");
+
+        var act = () => source.ListProjectsAsync(default);
+
+        (await act.Should().ThrowAsync<InvalidOperationException>()).WithMessage("*does not hold arvoworks*");
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task SponsorHost_StartsARunnerPerSponsoredProject()
+    {
+        var source = new Mock<IHostProjectSource>();
+        source.SetupGet(s => s.Server).Returns("https://agentics.dk");
+        source.SetupGet(s => s.Description).Returns("sponsor arvoworks");
+        source.Setup(s => s.ListProjectsAsync(It.IsAny<CancellationToken>())).ReturnsAsync(
+            [new("kunde-a", "hjemmeside", null), new("kunde-b", "hjemmeside", null)]);
+        source.Setup(s => s.BootstrapAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string o, string p, CancellationToken _) =>
+                new AgenticsRunnerRegistration { Id = "r-" + o, Token = "t", Owner = o, Project = p, Server = "https://agentics.dk", Sponsor = "arvoworks" });
+        var registrations = new InMemoryRegistrations();
+        var launcher = new FakeLauncher();
+        var host = new InstallationRunnerHost(source.Object, registrations, launcher, _ => { });
+
+        await host.ReconcileOnceAsync(default);
+
+        launcher.Started.Select(r => $"{r.Owner}/{r.Project}").Should().BeEquivalentTo(["kunde-a/hjemmeside", "kunde-b/hjemmeside"]);
+        launcher.Started.Should().AllSatisfy(r => r.Sponsor.Should().Be("arvoworks"));
+        (await registrations.ListRegistrationsAsync()).Should().HaveCount(2);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    public async Task SponsorHost_DoesNotRepointAProjectSomeoneRegisteredByHand()
+    {
+        var http = new HttpClient(new StatusHandler(request => request.Method == HttpMethod.Get
+            ? (HttpStatusCode.OK, """{"projects":[{"owner":"kunde-a","project":"hjemmeside"}]}""")
+            : (HttpStatusCode.OK, """{"id":"r1","token":"t"}""")));
+        var auth = new Mock<PKS.Infrastructure.Services.Agentics.IAgenticsAuthService>();
+        auth.Setup(a => a.GetUserTokenAsync(It.IsAny<string>(), null)).ReturnsAsync("user.jwt");
+        var source = new SponsorProjectSource(http, auth.Object, "https://agentics.dk", "arvoworks");
+        var registrations = new InMemoryRegistrations(
+            new AgenticsRunnerRegistration { Id = "hand", Token = "t", Owner = "kunde-a", Project = "hjemmeside", Server = "https://agentics.dk" });
+        var launcher = new FakeLauncher();
+        var host = new InstallationRunnerHost(source, registrations, launcher, _ => { });
+
+        await host.ReconcileOnceAsync(default);
+
+        launcher.Started.Should().BeEmpty();
+        (await registrations.ListRegistrationsAsync()).Should().ContainSingle().Which.Id.Should().Be("hand");
+    }
+
+    private sealed class StatusHandler(Func<HttpRequestMessage, (HttpStatusCode Status, string Body)> respond) : HttpMessageHandler
+    {
+        public int Calls { get; private set; }
+
+        protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            Calls++;
+            var (status, body) = respond(request);
+            return Task.FromResult(new HttpResponseMessage(status) { Content = new StringContent(body, Encoding.UTF8, "application/json") });
+        }
+    }
+
     private sealed class RecordingHandler(Func<HttpRequestMessage, string> respond) : HttpMessageHandler
     {
         public List<(string Uri, string? Authorization, string? Body)> Requests { get; } = [];
