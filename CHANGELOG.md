@@ -49,6 +49,22 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.23.0](https://github.com/pksorensen/pks-cli/compare/v7.22.0...v7.23.0) (2026-12-04)
+
+
+### Features
+
+* **runner:** `runner run --sponsor <owner>` serves a sponsor and every owner it provisioned ([e223c88](https://github.com/pksorensen/pks-cli/commit/e223c88f9c980915deefd854cd49147c4fe59859))
+
+
+### Bug Fixes
+
+* **runner:** a half-built devcontainer is never kept warm ([542418a](https://github.com/pksorensen/pks-cli/commit/542418a630b963be99ef0b3ca619b136435874e1))
+* **runner:** give the agent a git credential helper inside its devcontainer ([02f4066](https://github.com/pksorensen/pks-cli/commit/02f40667addbb4be04fc8685eb5b86e0757b17c5))
+* **runner:** register's repo-access check sent "Bearer ***" ([21feb9c](https://github.com/pksorensen/pks-cli/commit/21feb9cd03bf58b6cbed8cf6e719189c93d09968))
+* **runner:** standard-devcontaineren skal være Node 22, ellers parkerer jobbet ([abe1d14](https://github.com/pksorensen/pks-cli/commit/abe1d1413fb0c5393a4c0718815a062c10c34459))
+* **runner:** tomgangstjekket optog en rude der ikke findes, så fastlåste job meldte success ([0a1ce37](https://github.com/pksorensen/pks-cli/commit/0a1ce37661bc79e24a55253d951a1ef4df31e8f0))
+
 ## [7.22.0](https://github.com/pksorensen/pks-cli/compare/v7.21.0...v7.22.0) (2026-11-23)
 
 
