@@ -46,7 +46,7 @@ public class BrainDaemonServiceTests : TestBase
         script.Should().StartWith("#!/usr/bin/env bash");
         script.Should().Contain("/usr/local/bin/pks brain ingest || status=$?");
         script.Should().Contain("brain export --level all --quiet || status=$?");
-        script.Should().Contain("brain push --endpoint https://agentics.dk --quiet || status=$?");
+        script.Should().Contain("brain push --level all --endpoint https://agentics.dk --quiet || status=$?");
         script.Should().NotContain("brain ingest &&", "chaining would let a failed ingest skip the export that rescues opencode's spill files");
         script.Should().NotContain("brain export --level all --quiet &&");
         script.Should().Contain("exit $status", "the scheduler must see the failure");
@@ -107,13 +107,26 @@ public class BrainDaemonServiceTests : TestBase
     }
 
     [Fact]
+    public void The_push_is_held_to_the_level_the_export_sealed()
+    {
+        // A machine that once exported `all` still has full chunks and blobs on
+        // disk. An unfiltered push would offer them: uploaded under a login,
+        // refused wholesale under a metrics-capped token.
+        var sh = BrainDaemonService.BuildShellScript("pks", Options(AsfLevel.Metrics), "/var/log/brain.log");
+        var cmd = BrainDaemonService.BuildWindowsScript("pks.exe", Options(AsfLevel.Metrics), @"C:\logs\brain.log");
+
+        sh.Should().Contain("brain push --level metrics ");
+        cmd.Should().Contain("brain push --level metrics ");
+    }
+
+    [Fact]
     public void The_windows_script_runs_the_same_three_steps()
     {
         var script = BrainDaemonService.BuildWindowsScript(@"C:\tools\pks.exe", Options(), @"C:\logs\brain.log");
 
         script.Should().Contain("brain ingest");
         script.Should().Contain("brain export --level all --quiet");
-        script.Should().Contain("brain push --endpoint \"https://agentics.dk\" --quiet");
+        script.Should().Contain("brain push --level all --endpoint \"https://agentics.dk\" --quiet");
         script.Should().Contain("\r\n", "cmd.exe needs CRLF");
     }
 

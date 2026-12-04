@@ -271,7 +271,11 @@ public sealed class BrainDaemonService(IBrainPathResolver paths, IProcessRunner 
         if (options.IncludeIngest)
             sb.Append($"{Quote(exe)} brain ingest || status=$?\n");
         sb.Append($"{Quote(exe)} brain export --level {CliLevel(level)} --quiet || status=$?\n");
-        sb.Append($"{Quote(exe)} brain push --endpoint {Quote(options.Endpoint)} --quiet || status=$?\n\n");
+        // Push at the same level the export sealed. Without it push offers every
+        // chunk on disk — a machine that once exported `all` would then send full
+        // chunks and raw blobs under a login, or be refused wholesale under a
+        // metrics-capped token.
+        sb.Append($"{Quote(exe)} brain push --level {CliLevel(level)} --endpoint {Quote(options.Endpoint)} --quiet || status=$?\n\n");
         sb.Append("echo \"=== finished: $(date -Is) (exit $status) ===\"\n");
         sb.Append("exit $status\n");
 
@@ -293,7 +297,7 @@ public sealed class BrainDaemonService(IBrainPathResolver paths, IProcessRunner 
         if (options.IncludeIngest)
             sb.Append($"\"{exe}\" brain ingest\r\n");
         sb.Append($"\"{exe}\" brain export --level {CliLevel(level)} --quiet\r\n");
-        sb.Append($"\"{exe}\" brain push --endpoint \"{options.Endpoint}\" --quiet\r\n");
+        sb.Append($"\"{exe}\" brain push --level {CliLevel(level)} --endpoint \"{options.Endpoint}\" --quiet\r\n");
         sb.Append("echo === finished: %DATE% %TIME% ===\r\n");
         sb.Append(") > %LOG% 2>&1\r\n");
 
