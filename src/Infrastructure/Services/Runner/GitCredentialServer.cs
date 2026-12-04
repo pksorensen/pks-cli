@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
@@ -79,6 +80,88 @@ public class GitCredentialServer : IAsyncDisposable
         _expoCredentials = expoCredentials;
         _appTokens = appTokens;
         _typeSafe = typeSafe;
+    }
+
+    /// <summary>
+    /// The credential each running job was given for its own repository when that repository is
+    /// not on GitHub — today git.agentics.dk, where agentics.dk hands the job a repository token
+    /// (the commit-back token). Keyed by job id, because the job token is what a request proves.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, JobRepositoryCredential> _jobRepositories = new(StringComparer.Ordinal);
+
+    private sealed record JobRepositoryCredential(string Host, string Path, string Token);
+
+    /// <summary>
+    /// Records the repository token a job may use for its own non-GitHub repository. A GitHub URL,
+    /// a URL that does not parse, or an empty token registers nothing.
+    /// </summary>
+    public void RegisterJobRepositoryCredential(string jobId, string? repositoryUrl, string? token)
+    {
+        if (string.IsNullOrWhiteSpace(jobId) || string.IsNullOrWhiteSpace(token)) return;
+        if (!Uri.TryCreate(repositoryUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return;
+        if (IsGitHubHost(uri.Host)) return;
+        _jobRepositories[jobId] = new JobRepositoryCredential(uri.Host, NormalizeRepoPath(uri.AbsolutePath), token);
+    }
+
+    /// <summary>Forgets a finished job's repository token.</summary>
+    public void ForgetJob(string jobId)
+    {
+        if (!string.IsNullOrEmpty(jobId)) _jobRepositories.TryRemove(jobId, out _);
+    }
+
+    internal static bool IsGitHubHost(string? host) =>
+        string.Equals(host, "github.com", StringComparison.OrdinalIgnoreCase) ||
+        (host?.EndsWith(".github.com", StringComparison.OrdinalIgnoreCase) ?? false);
+
+    private static string NormalizeRepoPath(string? path)
+    {
+        var p = (path ?? "").Trim().Trim('/');
+        if (p.EndsWith(".git", StringComparison.OrdinalIgnoreCase)) p = p[..^4];
+        return p.ToLowerInvariant();
+    }
+
+    /// <summary>
+    /// The part of /git-credential that is about the job's own repository rather than GitHub.
+    /// Returns null when the request is an ordinary GitHub request from a job whose repository is
+    /// on GitHub — the paths below it then answer as before.
+    ///
+    /// Two refusals live here. A non-GitHub host is only ever answered with the token the job was
+    /// given for exactly that repository, never with a GitHub token: git would send it as a
+    /// password to whoever asked. And a job whose own repository is not on GitHub — an agentics.dk
+    /// managed project, i.e. a customer's site, whose prompt is the customer's own text — is not
+    /// handed the operator's GitHub identity at all.
+    /// </summary>
+    private IResult? AnswerForJobRepository(HttpRequest request, string host)
+    {
+        var (_, claims) = ClassifyRequest(request);
+        JobRepositoryCredential? own = null;
+        if (claims != null) _jobRepositories.TryGetValue(claims.JobId, out own);
+
+        if (!IsGitHubHost(host))
+        {
+            var requested = NormalizeRepoPath(request.Query["repo"].FirstOrDefault());
+            var matches = own != null
+                && string.Equals(own.Host, host, StringComparison.OrdinalIgnoreCase)
+                && (requested.Length == 0 || requested == own.Path);
+            if (matches)
+            {
+                _onLog?.Invoke($"Credential served for {host}/{own!.Path} with job {claims!.JobId}'s repository token");
+                return Results.Json(new { username = "x-access-token", password = own.Token });
+            }
+            _onLog?.Invoke($"Credential refused (404) for {host}/{requested}: no repository token for it in job {(claims == null ? "(none)" : claims.JobId)}");
+            return Results.Problem(
+                $"No credential for {host}/{requested}. A job only gets a token for its own repository on {host}, never a GitHub token.",
+                statusCode: (int)HttpStatusCode.NotFound);
+        }
+
+        if (own != null)
+        {
+            _onLog?.Invoke($"Credential refused (403) for {host}: job {claims!.JobId}'s repository is on {own.Host}");
+            return Results.Problem(
+                $"This job's repository lives on {own.Host}; the runner does not hand it a GitHub identity.",
+                statusCode: (int)HttpStatusCode.Forbidden);
+        }
+        return null;
     }
 
     /// <summary>True when this server issues GitHub App tokens rather than the operator's own.</summary>
@@ -358,6 +441,9 @@ public class GitCredentialServer : IAsyncDisposable
         {
             var host = request.Query["host"].FirstOrDefault() ?? "unknown";
             _onLog?.Invoke($"Credential request received for host: {host}");
+
+            if (AnswerForJobRepository(request, host) is { } jobAnswer)
+                return jobAnswer;
 
             if (_appTokens != null)
                 return await ServeAppCredentialAsync(request, host);

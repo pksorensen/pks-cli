@@ -1940,6 +1940,16 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var jobToken = MintJobToken(job, registration);
         var spawnOptions = BuildSpawnOptions(job, credentialServer.SocketPath, registration, jobGitToken, jobToken);
 
+        // A repository that is not on GitHub (git.agentics.dk) gets the token agentics.dk issued
+        // for it, through the same credential helper. Without this the helper answered with the
+        // operator's GitHub token, git.agentics.dk refused the agent's push, and the station
+        // reported failure although its work was done.
+        credentialServer.RegisterJobRepositoryCredential(
+            job.Id,
+            job.AgentDef?.CommitBackRepository?.Url ?? job.AgentDef?.Repository,
+            job.AgentDef?.CommitBackRepository?.Token ?? job.AgentDef?.ProjectRepoToken);
+        ctx.ForgetCredentials = () => credentialServer.ForgetJob(job.Id);
+
         // `gh` does not use git's credential helper, so the socket above does nothing for it. Left
         // alone it authenticates from whatever happens to be in the container, which is why PRs
         // opened by a station have been showing up authored by the operator rather than by the App.

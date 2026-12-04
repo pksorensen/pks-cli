@@ -350,8 +350,12 @@ public partial class AgenticsRunnerRunCommand
         /// <summary>Set when the job was claimed but the devcontainer could not be spawned.</summary>
         public string? FailureMessage { get; set; }
 
+        /// <summary>Drops the job's repository token from the credential server.</summary>
+        public Action? ForgetCredentials { get; set; }
+
         public async ValueTask DisposeAsync()
         {
+            ForgetCredentials?.Invoke();
             if (GitProxy is not null) await GitProxy.DisposeAsync();
             if (OtlpProxy is not null) await OtlpProxy.DisposeAsync();
             if (AgenticsProxy is not null) await AgenticsProxy.DisposeAsync();
