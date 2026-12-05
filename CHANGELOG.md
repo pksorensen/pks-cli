@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.24.1](https://github.com/pksorensen/pks-cli/compare/v7.24.0...v7.24.1) (2026-12-05)
+
+
+### Bug Fixes
+
+* **runner:** a station that pushes itself gets its git.agentics.dk token too ([dbf59b7](https://github.com/pksorensen/pks-cli/commit/dbf59b773d2865b29038de92bd18f3ff2a059545))
+
 ## [7.24.0](https://github.com/pksorensen/pks-cli/compare/v7.23.0...v7.24.0) (2026-12-04)
 
 
