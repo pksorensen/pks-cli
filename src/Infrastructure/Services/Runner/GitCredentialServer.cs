@@ -95,12 +95,28 @@ public class GitCredentialServer : IAsyncDisposable
     /// Records the repository token a job may use for its own non-GitHub repository. A GitHub URL,
     /// a URL that does not parse, or an empty token registers nothing.
     /// </summary>
+    /// <remarks>
+    /// With no explicit token, the password in the URL's userinfo is used. agentics.dk only sends
+    /// <c>commitBackRepository</c> (and its token) for an autoGit station; a station that commits
+    /// and pushes itself gets the token only inside <c>repository</c>
+    /// (<c>https://x-access-token:&lt;token&gt;@git.agentics.dk/…</c>). Without this fallback
+    /// nothing was registered, every <c>git pull</c>/<c>git push</c> inside such a container was
+    /// refused with a 404 here, and the agent reported "unauthorized" (Wire lines, 2026-12-05).
+    /// </remarks>
     public void RegisterJobRepositoryCredential(string jobId, string? repositoryUrl, string? token)
     {
-        if (string.IsNullOrWhiteSpace(jobId) || string.IsNullOrWhiteSpace(token)) return;
+        if (string.IsNullOrWhiteSpace(jobId)) return;
         if (!Uri.TryCreate(repositoryUrl, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps) return;
         if (IsGitHubHost(uri.Host)) return;
+        if (string.IsNullOrWhiteSpace(token)) token = PasswordFromUserInfo(uri);
+        if (string.IsNullOrWhiteSpace(token)) return;
         _jobRepositories[jobId] = new JobRepositoryCredential(uri.Host, NormalizeRepoPath(uri.AbsolutePath), token);
+    }
+
+    private static string? PasswordFromUserInfo(Uri uri)
+    {
+        var colon = uri.UserInfo.IndexOf(':');
+        return colon < 0 ? null : Uri.UnescapeDataString(uri.UserInfo[(colon + 1)..]);
     }
 
     /// <summary>Forgets a finished job's repository token.</summary>

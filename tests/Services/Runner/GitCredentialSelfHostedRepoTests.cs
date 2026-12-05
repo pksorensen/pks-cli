@@ -61,6 +61,28 @@ public class GitCredentialSelfHostedRepoTests : TestBase
         tokens.CreateToken("havnen-kajak-aps", "hjemmeside", "main", "", "", jobId,
             entitledRepos: new[] { "havnen-kajak-aps/hjemmeside" });
 
+    /// <summary>
+    /// A station without autoGit gets no commitBackRepository; its token only rides in the
+    /// repository URL. Wire stations' own pushes were refused because nothing was registered.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Speed", "Medium")]
+    public async Task Without_an_explicit_token_the_password_in_the_repository_url_is_used()
+    {
+        var (server, tokens) = Build();
+        server.RegisterJobRepositoryCredential("job-1",
+            "https://x-access-token:url-token-1@git.agentics.dk/havnen-kajak-aps/hjemmeside.git", null);
+        await server.StartAsync();
+        try
+        {
+            var r = await AskAsync(server, "host=git.agentics.dk&repo=havnen-kajak-aps/hjemmeside.git", JobToken(tokens, "job-1"));
+            r.Status.Should().Be(HttpStatusCode.OK);
+            r.Password.Should().Be("url-token-1");
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
     [Fact]
     [Trait("Category", "Integration")]
     [Trait("Speed", "Medium")]
