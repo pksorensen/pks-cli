@@ -49,6 +49,21 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.25.0](https://github.com/pksorensen/pks-cli/compare/v7.24.1...v7.25.0) (2026-12-08)
+
+
+### Features
+
+* **ai:** models, usage, project attributes, pipeline and the MCP server in Codex ([04081e6](https://github.com/pksorensen/pks-cli/commit/04081e6044a95b504eadc2a34a8805ff55852592))
+* **ai:** pks ai, a client for ai-platform/1 platforms ([b003bc5](https://github.com/pksorensen/pks-cli/commit/b003bc5ffb85ca0b643aa24b40af35189cb3d154))
+
+
+### Bug Fixes
+
+* **ai:** origin rules, profile-only Codex config, and joining existing projects ([7bdc620](https://github.com/pksorensen/pks-cli/commit/7bdc620370838d4378827524fa935b927b07f80d))
+* **ai:** print "Picker [#1](https://github.com/pksorensen/pks-cli/issues/1)  &lt;p&gt;" as contracted, and default the MCP server when discovery lists it without details ([4c9f736](https://github.com/pksorensen/pks-cli/commit/4c9f7365a8671964a447845bd596a5025a3e50ec))
+* **ai:** refuse a cross-origin token-exchange endpoint, keep the key line as contracted ([b757045](https://github.com/pksorensen/pks-cli/commit/b757045db03b90d10838c5e188e078122754e6b5))
+
 ## [7.24.1](https://github.com/pksorensen/pks-cli/compare/v7.24.0...v7.24.1) (2026-12-05)
 
 
