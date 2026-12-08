@@ -30,7 +30,7 @@ public static class AiPlatformUrl
         return $"{uri.Scheme.ToLowerInvariant()}://{host}{port}";
     }
 
-    /// <summary>Lower-case hex of the first 8 bytes of SHA-256 of the canonical platform id (C§7.1).</summary>
+    /// <summary>Lower-case hex of the first 8 bytes of SHA-256 of the canonical platform id.</summary>
     public static string CacheKey(string canonicalPlatformId)
     {
         var hash = SHA256.HashData(Encoding.UTF8.GetBytes(canonicalPlatformId));

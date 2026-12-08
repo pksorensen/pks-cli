@@ -7,7 +7,7 @@ public static class AiEnvironment
 {
     /// <summary>
     /// Ordered, so <c>pks ai env</c> prints the same file every time. Anthropic variables are not
-    /// written in slice 1 (gap G-05: the platform lists no <c>anthropic.messages</c>).
+    /// written in slice 1 (spec §15.3: only when the grant includes <c>anthropic.messages</c>).
     /// </summary>
     public static IReadOnlyList<KeyValuePair<string, string>> Build(
         string platformId, string openAiBaseUrl, string key,
@@ -52,7 +52,7 @@ public static class AiEnvironment
         return sb.ToString();
     }
 
-    /// <summary><c>AI_KEY_&lt;PROJECT&gt;</c>, the variable Codex's provider reads (C§10).</summary>
+    /// <summary><c>AI_KEY_&lt;PROJECT&gt;</c>, the variable Codex's provider reads.</summary>
     public static string CodexKeyVar(string project) => "AI_KEY_" + project.ToUpperInvariant().Replace('-', '_');
 
     /// <summary>A POSIX single-quoted shell word.</summary>

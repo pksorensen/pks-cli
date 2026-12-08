@@ -29,7 +29,7 @@ public sealed record AiDiscoveryDocument(
 }
 
 /// <summary>
-/// Fetches <c>/.well-known/ai-platform</c> and applies the client rules of contracts C§4.1 and
+/// Fetches <c>/.well-known/ai-platform</c> and applies the client rules of
 /// spec §6.4 rules 1–3. Rule 4 (issuer metadata) is the caller's, through <c>IOidcDiscovery</c>.
 /// </summary>
 public sealed class AiDiscovery(HttpClient http)
@@ -118,6 +118,9 @@ public sealed class AiDiscovery(HttpClient http)
             if (value is not null && !AiPlatformUrl.IsSameOrigin(value, platformId))
                 throw Refuse($"{what} ({value}) is not on {platformId}");
         }
+
+        if (Str((auth["tokenExchange"] as JsonObject)?["endpoint"]) is { } tx && !AiPlatformUrl.IsSameOrigin(tx, platformId))
+            throw Refuse($"auth.tokenExchange.endpoint ({tx}) is not on {platformId}");
 
         string? brokeredDevice = null, brokeredToken = null;
         if (brokered)

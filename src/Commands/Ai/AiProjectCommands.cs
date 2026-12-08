@@ -114,7 +114,7 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
 
         if (settings.Json)
         {
-            // The key itself never appears here (C§8); only `pks ai env --json` prints it.
+            // The key itself never appears here; only `pks ai env --json` prints it.
             PrintJson(new JsonObject
             {
                 ["project"] = project.DeepClone(),
@@ -170,7 +170,7 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         if (cred is not null)
         {
             var expires = AiSession.ParseTime(cred["expiresAt"]);
-            Row("Key", $"{AiSession.Mask(Str(cred["key"]))}  expires {expires:yyyy-MM-dd HH:mm} UTC ({(reused ? "cached, reused" : "cached")})");
+            Row("Key", $"{AiSession.Mask(Str(cred["key"]))}  expires {expires:yyyy-MM-dd HH:mm} UTC (cached)");
             Row("Next", $"pks ai codex config --project {id}");
         }
     }

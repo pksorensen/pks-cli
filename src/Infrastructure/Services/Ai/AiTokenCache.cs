@@ -5,11 +5,11 @@ using System.Text.Json.Nodes;
 namespace PKS.Infrastructure.Services.Ai;
 
 /// <summary>
-/// The token cache shared by <c>pks ai</c> and the Aspire hosting package (contracts C§7).
+/// The token cache shared by <c>pks ai</c> and the Aspire hosting package.
 ///
 /// <para>
 /// Kept as <see cref="JsonObject"/> rather than DTOs on purpose: the other writer (the AppHost) may
-/// add members this version does not know, and C§7.3 says unknown members survive a rewrite.
+/// add members this version does not know, and unknown members must survive a rewrite.
 /// </para>
 /// </summary>
 public sealed class AiTokenCache
@@ -60,7 +60,7 @@ public sealed class AiTokenCache
 
     // ── platforms/<key>.json ───────────────────────────────────────────────────────────────────
 
-    /// <summary>Readers that only read take no lock (C§7.2).</summary>
+    /// <summary>Readers that only read take no lock.</summary>
     public JsonObject? Read(string canonicalPlatformId) => ReadObject(PlatformPath(canonicalPlatformId));
 
     /// <summary>Read-modify-write under the advisory lock. The mutation sees a fresh read.</summary>
@@ -150,7 +150,7 @@ public sealed class AiTokenCache
     }
 
     /// <summary>
-    /// C§7.2: open <c>path.lock</c> with <see cref="FileShare.None"/>, retrying every 50 ms for up to 5 s.
+    /// Open <c>path.lock</c> with <see cref="FileShare.None"/>, retrying every 50 ms for up to 5 s.
     /// </summary>
     public static void WithLock(string path, Action action)
     {

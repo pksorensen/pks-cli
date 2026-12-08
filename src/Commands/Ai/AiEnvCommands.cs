@@ -87,7 +87,7 @@ public sealed class AiEnvCommand(IAnsiConsole console, IOidcDiscovery oidc, IDev
 }
 
 /// <summary>
-/// <c>pks ai codex config</c> (contracts C§10): a model catalogue, an in-place edit of Codex's
+/// <c>pks ai codex config</c>: a model catalogue, an in-place edit of Codex's
 /// <c>config.toml</c> pointing at <c>{platform}/openai/v1</c>, and the key in <c>env.sh</c>.
 /// </summary>
 [Description("Point Codex at the platform for a project (provider, profile, model catalogue, key in env.sh)")]

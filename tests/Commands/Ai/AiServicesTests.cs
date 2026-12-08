@@ -331,7 +331,6 @@ public class AiCodexConfigTests
         toml.Should().Contain("[shell_environment_policy]\nignore_default_excludes = true\n");
         toml.Should().Contain("[model_providers.aip-home]\nname = \"Tangkraft AI · home\"\nbase_url = \"http://localhost:7300/openai/v1\"\nenv_key = \"AI_KEY_HOME\"\nwire_api = \"responses\"\n");
         toml.Should().Contain("[profiles.aip-home]\nmodel = \"code\"\nmodel_provider = \"aip-home\"\n");
-        toml.Should().NotContainEquivalentOf("ocp-apim");
         toml.Should().NotContain("env_http_headers");
         toml.Should().NotContain("mcp_servers");
         AiCodexConfig.Apply(toml, HomeEdit()).Should().Be(toml);

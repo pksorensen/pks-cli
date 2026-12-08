@@ -12,7 +12,7 @@ namespace PKS.CLI.Tests.Commands.Ai;
 
 /// <summary>
 /// A tiny ai-platform/1 platform on a loopback port, enough of spec §6–§8 and §14.2 to drive
-/// <c>pks ai</c> end to end in-process. Shapes follow contracts C§3.10. It is not the emulator.
+/// <c>pks ai</c> end to end in-process. It is not the emulator.
 /// </summary>
 internal sealed class FakeAiPlatform : IAsyncDisposable
 {
@@ -93,13 +93,13 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
         });
 
         var api = app.MapGroup("/api/v1");
-        api.AddEndpointFilter(async (ctx, next) =>
+        api.AddEndpointFilter(async (invocation, next) =>
         {
-            var auth = ctx.HttpContext.Request.Headers.Authorization.ToString();
+            var auth = invocation.HttpContext.Request.Headers.Authorization.ToString();
             var token = auth.StartsWith("Bearer ") ? auth[7..] : "";
             if (!_validTokens.ContainsKey(token))
                 return Problem(401, "invalid_credential", "No bearer token.");
-            return await next(ctx);
+            return await next(invocation);
         });
 
         api.MapGet("/me", () => Results.Json(new JsonObject

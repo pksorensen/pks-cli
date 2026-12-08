@@ -5,7 +5,7 @@ using System.Text.RegularExpressions;
 namespace PKS.Infrastructure.Services.Ai;
 
 /// <summary>
-/// displayName → project id (contracts C§4.2). The portal carries the same rule in JS, and both
+/// displayName → project id. The portal carries the same rule in JS, and both
 /// sides are tested against the shared <c>slug-vectors.json</c>.
 /// </summary>
 public static partial class AiSlug

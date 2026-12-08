@@ -8,7 +8,7 @@ using Spectre.Console.Cli;
 
 namespace PKS.Commands.Ai;
 
-/// <summary>Global options of the <c>pks ai</c> branch (contracts C§8).</summary>
+/// <summary>Global options of the <c>pks ai</c> branch.</summary>
 public class AiSettings : CommandSettings
 {
     [CommandOption("--url <PLATFORM>")]
@@ -25,7 +25,7 @@ public class AiSettings : CommandSettings
 }
 
 /// <summary>
-/// Shared plumbing for <c>pks ai</c>: maps <see cref="AiCliException"/> to the C§8 exit codes,
+/// Shared plumbing for <c>pks ai</c>: maps <see cref="AiCliException"/> to its exit codes,
 /// keeps stdout clean for <c>--json</c>, and opens an <see cref="AiSession"/>.
 ///
 /// <para>
@@ -76,7 +76,7 @@ public abstract class AiCommand<TSettings>(IAnsiConsole console, IOidcDiscovery 
 
     protected static void PrintJson(JsonNode? node) => System.Console.Out.WriteLine(node?.ToJsonString(Pretty) ?? "null");
 
-    /// <summary>Two-column "Label    value" lines as in C§8.</summary>
+    /// <summary>Two-column "Label    value" lines.</summary>
     protected static void Row(string label, string value, int width = 9) => Line(label.PadRight(width) + value);
 
     protected static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;

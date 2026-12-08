@@ -8,7 +8,7 @@ using Spectre.Console.Cli;
 namespace PKS.Commands.Ai;
 
 /// <summary>
-/// <c>pks ai login &lt;url&gt;</c>: discovery checks (C§4.1), then an RFC 8628 device flow with PKCE
+/// <c>pks ai login &lt;url&gt;</c>: discovery checks, then an RFC 8628 device flow with PKCE
 /// against the identity source the platform names. Always scope <c>develop</c>: spec §7.5 forbids
 /// keeping admin tokens on a developer machine.
 /// </summary>
@@ -143,7 +143,7 @@ public sealed class AiLoginCommand(IAnsiConsole console, IOidcDiscovery oidc, ID
            && !System.Console.IsOutputRedirected;
 }
 
-/// <summary><c>pks ai logout</c>: deletes this platform's cache file. Keys are not revoked (C§7.3).</summary>
+/// <summary><c>pks ai logout</c>: deletes this platform's cache file. Keys are not revoked.</summary>
 [Description("Forget the sign-in and cached keys for a platform")]
 public sealed class AiLogoutCommand(IAnsiConsole console, IOidcDiscovery oidc, IDeviceCodeLogin device)
     : AiCommand<AiSettings>(console, oidc, device)

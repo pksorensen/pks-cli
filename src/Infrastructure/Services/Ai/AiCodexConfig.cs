@@ -4,7 +4,7 @@ using System.Text.Json.Nodes;
 namespace PKS.Infrastructure.Services.Ai;
 
 /// <summary>
-/// The Codex side of <c>pks ai codex config</c> (contracts C§10): the model catalogue and an
+/// The Codex side of <c>pks ai codex config</c>: the model catalogue and an
 /// in-place edit of <c>config.toml</c>.
 ///
 /// <para>

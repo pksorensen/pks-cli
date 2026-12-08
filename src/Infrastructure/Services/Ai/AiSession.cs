@@ -16,7 +16,7 @@ public sealed record AiResponse(HttpStatusCode Status, JsonNode? Body)
 
 /// <summary>
 /// One signed-in conversation with one platform: discovery, the cached login, silent refresh,
-/// the L2 calls (spec §8) and the developer-key cache (spec §8.8.1, contracts C§7.3).
+/// the L2 calls (spec §8) and the developer-key cache (spec §8.8.1).
 /// </summary>
 public sealed class AiSession
 {
@@ -62,7 +62,7 @@ public sealed class AiSession
         return id;
     }
 
-    /// <summary>Fetches discovery and enforces the issuer/audience pins (C§4.1).</summary>
+    /// <summary>Fetches discovery and enforces the issuer/audience pins.</summary>
     public static async Task<AiSession> OpenAsync(string platformId, AiTokenCache cache, HttpClient http,
         IOidcDiscovery oidc, IDeviceCodeLogin device, CancellationToken ct = default)
     {
@@ -206,7 +206,7 @@ public sealed class AiSession
         return new AiCliException(AiExit.Error, msg);
     }
 
-    // ── keys (spec §8.8.1, C§7.3) ─────────────────────────────────────────────────────────────
+    // ── keys (spec §8.8.1) ─────────────────────────────────────────────────────────────
 
     public static string KeyId(string project, string app, string stage) => $"{project}/{app}/{stage}";
 

@@ -3,7 +3,7 @@ using System.Text.Json.Nodes;
 
 namespace PKS.Infrastructure.Services.Ai;
 
-/// <summary>Exit codes of <c>pks ai</c> (contracts C§8).</summary>
+/// <summary>Exit codes of <c>pks ai</c>.</summary>
 public static class AiExit
 {
     public const int Ok = 0;
