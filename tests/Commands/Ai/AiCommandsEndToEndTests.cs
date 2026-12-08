@@ -1,0 +1,231 @@
+using System.Text.Json.Nodes;
+using FluentAssertions;
+using Microsoft.Extensions.DependencyInjection;
+using PKS.Commands.Ai;
+using PKS.Infrastructure;
+using PKS.Infrastructure.Services.Ai;
+using PKS.Infrastructure.Services.Oidc;
+using Spectre.Console;
+using Spectre.Console.Cli;
+using Spectre.Console.Testing;
+using Xunit;
+
+namespace PKS.CLI.Tests.Commands.Ai;
+
+/// <summary>Process-wide state (stdout, PKS_AI_HOME, CODEX_HOME) is swapped, so nothing runs beside these.</summary>
+[CollectionDefinition(nameof(AiConsoleCollection), DisableParallelization = true)]
+public sealed class AiConsoleCollection;
+
+/// <summary>
+/// <c>pks ai</c> against an in-process fake platform. Sign-in itself needs a person at a terminal, so
+/// the test seeds the cache the way a finished device flow leaves it (expired access token, valid
+/// refresh token) and checks everything after that, including the silent refresh.
+/// </summary>
+[Collection(nameof(AiConsoleCollection))]
+[Trait("Category", "Integration")]
+[Trait("Speed", "Fast")]
+public sealed class AiCommandsEndToEndTests : IAsyncLifetime
+{
+    private FakeAiPlatform _platform = null!;
+    private string _home = null!;
+    private string _codexHome = null!;
+    private string? _oldHome, _oldCodex;
+
+    public async Task InitializeAsync()
+    {
+        _platform = await FakeAiPlatform.StartAsync();
+        var root = AiFixtures.TempDir("e2e");
+        _home = Path.Combine(root, "pks-ai");
+        _codexHome = Path.Combine(root, "codex");
+        _oldHome = Environment.GetEnvironmentVariable("PKS_AI_HOME");
+        _oldCodex = Environment.GetEnvironmentVariable("CODEX_HOME");
+        Environment.SetEnvironmentVariable("PKS_AI_HOME", _home);
+        Environment.SetEnvironmentVariable("CODEX_HOME", _codexHome);
+
+        var cache = new AiTokenCache(_home);
+        cache.Update(_platform.Url, doc =>
+        {
+            doc["pinned"] = new JsonObject { ["issuer"] = _platform.Url + "/idp", ["audience"] = _platform.Url, ["clientId"] = "aip-cli" };
+            doc["login"] = new JsonObject
+            {
+                ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93", ["username"] = "mikkel.lund@tangkraft.test",
+                ["name"] = "Mikkel Lund", ["scope"] = "ai.develop", ["accessToken"] = "expired",
+                ["accessTokenExpiresAt"] = "2026-01-01T00:00:00Z", ["refreshToken"] = "aipr_test",
+                ["obtainedAt"] = "2026-01-01T00:00:00Z",
+            };
+            doc["keys"] = new JsonObject();
+        });
+        cache.SetCurrent(_platform.Url);
+    }
+
+    public async Task DisposeAsync()
+    {
+        Environment.SetEnvironmentVariable("PKS_AI_HOME", _oldHome);
+        Environment.SetEnvironmentVariable("CODEX_HOME", _oldCodex);
+        await _platform.DisposeAsync();
+    }
+
+    private static (int Code, string Out, string Err) Run(params string[] args)
+    {
+        var services = new ServiceCollection();
+        services.AddSingleton<IAnsiConsole>(new TestConsole());
+        services.AddHttpClient<IOidcDiscovery, OidcDiscovery>();
+        services.AddHttpClient<IDeviceCodeLogin, DeviceCodeLogin>();
+        var app = new CommandApp(new TypeRegistrar(services));
+        app.Configure(config =>
+        {
+            config.PropagateExceptions();
+            config.AddBranch("ai", ai =>
+            {
+                ai.AddCommand<AiLoginCommand>("login");
+                ai.AddCommand<AiLogoutCommand>("logout");
+                ai.AddCommand<AiWhoamiCommand>("whoami");
+                ai.AddBranch("project", p =>
+                {
+                    p.AddCommand<AiProjectCreateCommand>("create");
+                    p.AddCommand<AiProjectListCommand>("list");
+                    p.AddCommand<AiProjectShowCommand>("show");
+                });
+                ai.AddCommand<AiEnvCommand>("env");
+                ai.AddBranch("codex", c => c.AddCommand<AiCodexConfigCommand>("config"));
+            });
+        });
+
+        var oldOut = Console.Out;
+        var oldErr = Console.Error;
+        var o = new StringWriter();
+        var e = new StringWriter();
+        Console.SetOut(o);
+        Console.SetError(e);
+        try
+        {
+            var code = app.Run(args);
+            return (code, o.ToString(), e.ToString());
+        }
+        finally
+        {
+            Console.SetOut(oldOut);
+            Console.SetError(oldErr);
+        }
+    }
+
+    [Fact]
+    public void The_demo_path_after_sign_in()
+    {
+        // whoami refreshes the expired token silently
+        var who = Run("ai", "whoami", "--json");
+        who.Code.Should().Be(0, who.Err);
+        JsonNode.Parse(who.Out)!["username"]!.GetValue<string>().Should().Be("mikkel.lund@tangkraft.test");
+        _platform.Refreshes.Should().Be(1);
+
+        // project create: project, app, grant, key — and the key never in --json
+        var pc = Run("ai", "project", "create", "Home", "--json");
+        pc.Code.Should().Be(0, pc.Err);
+        pc.Out.TrimStart().Should().StartWith("{", pc.Out);
+        var doc = JsonNode.Parse(pc.Out)!;
+        doc["project"]!["id"]!.GetValue<string>().Should().Be("home");
+        doc["app"]!.GetValue<string>().Should().Be("codex");
+        doc["grant"]!["status"]!.GetValue<string>().Should().Be("active");
+        doc["grant"]!["roles"]!["code"]!["model"]!.GetValue<string>().Should().Be("code-eu");
+        doc["credential"]!["masked"]!.GetValue<string>().Should().StartWith("aip_");
+        doc["credential"]!["key"].Should().BeNull();
+        doc["created"]!.GetValue<bool>().Should().BeTrue();
+        pc.Out.Should().NotContain("aip_fakeKeyNumber0001abcdWXYZ");
+
+        // again: 409 reused, cached key reused (no second mint)
+        var pc2 = Run("ai", "project", "create", "Home", "--json");
+        pc2.Code.Should().Be(0, pc2.Err);
+        JsonNode.Parse(pc2.Out)!["created"]!.GetValue<bool>().Should().BeFalse();
+        _platform.Mints.Should().Be(1);
+
+        // the cache holds the key under the contracted name, mode 0600
+        var cache = new AiTokenCache(_home);
+        var cached = cache.Read(_platform.Url)!;
+        cached["keys"]!["home/codex/dev"]!["key"]!.GetValue<string>().Should().Be("aip_fakeKeyNumber0001abcdWXYZ");
+        cached["defaults"]!["project"]!.GetValue<string>().Should().Be("home");
+        if (!OperatingSystem.IsWindows())
+            File.GetUnixFileMode(cache.PlatformPath(_platform.Url)).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+
+        // env
+        var env = Run("ai", "env", "--project", "home", "--app", "codex", "--json");
+        env.Code.Should().Be(0, env.Err);
+        var vars = JsonNode.Parse(env.Out)!;
+        vars["AI_KEY"]!.GetValue<string>().Should().Be("aip_fakeKeyNumber0001abcdWXYZ");
+        vars["AI_URI"]!.GetValue<string>().Should().Be(_platform.Url + "/openai/v1");
+        vars["OPENAI_API_KEY"]!.GetValue<string>().Should().Be("aip_fakeKeyNumber0001abcdWXYZ");
+        vars["AI_MODELS"]!.GetValue<string>().Should().Be("chat,code");
+
+        var envSh = Run("ai", "env");
+        envSh.Out.Should().Contain("export AI_KEY='aip_fakeKeyNumber0001abcdWXYZ'\n");
+
+        // codex config
+        var cc = Run("ai", "codex", "config", "--project", "home");
+        cc.Code.Should().Be(0, cc.Err);
+        var toml = File.ReadAllText(Path.Combine(_codexHome, "config.toml"));
+        toml.Should().Contain("[model_providers.aip-home]");
+        toml.Should().Contain($"base_url = \"{_platform.Url}/openai/v1\"");
+        toml.Should().Contain("env_key = \"AI_KEY_HOME\"");
+        toml.Should().Contain("name = \"Tangkraft AI · home\"");
+        var catalog = File.ReadAllText(Path.Combine(_home, "codex", "aip-home.models.json"));
+        JsonNode.Parse(catalog)!["models"]![0]!["slug"]!.GetValue<string>().Should().Be("code");
+        File.ReadAllText(Path.Combine(_home, "env.sh")).Should().Contain("export AI_KEY_HOME='aip_fakeKeyNumber0001abcdWXYZ'");
+        cc.Out.Should().Contain($"Run: source {Path.Combine(_home, "env.sh")}");
+
+        // list and show
+        var list = Run("ai", "project", "list", "--json");
+        JsonNode.Parse(list.Out)!["projects"]![0]!["id"]!.GetValue<string>().Should().Be("home");
+        var show = Run("ai", "project", "show", "home");
+        show.Code.Should().Be(0, show.Err);
+        show.Out.Should().Contain("Project  home  Home  tier experiment");
+        show.Out.Should().Contain("App      codex  stage dev  status active").And.Contain("code → code-eu");
+
+        // a revoked key is replaced, not reused
+        _platform.RevokeCredential(cached["keys"]!["home/codex/dev"]!["credentialId"]!.GetValue<string>());
+        Run("ai", "env", "--json").Code.Should().Be(0);
+        _platform.Mints.Should().Be(2);
+
+        // logout
+        Run("ai", "logout").Out.Should().Contain($"Signed out of {_platform.Url}");
+        Run("ai", "whoami").Code.Should().Be(AiExit.NotSignedIn);
+    }
+
+    [Fact]
+    public void Human_output_of_project_create_follows_the_contract()
+    {
+        var pc = Run("ai", "project", "create", "Service Answers");
+        pc.Code.Should().Be(0, pc.Err);
+        var lines = pc.Out.Split('\n');
+        lines[0].Should().Be("Project  service-answers  Service Answers  tier experiment  (created)");
+        lines[1].Should().Be("App      codex  stage dev  status active");
+        lines[2].Should().Be("Roles    chat → chat-eu  SE declared");
+        lines[3].Should().Be("         code → code-eu  SE declared");
+        lines[4].Should().MatchRegex(@"^Key      aip_fake…WXYZ  expires \d{4}-\d\d-\d\d \d\d:\d\d UTC \(cached\)$");
+        lines[5].Should().Be("Next     pks ai codex config --project service-answers");
+    }
+
+    [Fact]
+    public void A_denied_grant_exits_4_with_the_reasons()
+    {
+        var pc = Run("ai", "project", "create", "Home", "--role", "embed");
+        pc.Code.Should().Be(AiExit.GrantNotActive);
+        pc.Err.Should().Contain("protocol.unavailable");
+    }
+
+    [Fact]
+    public void Exit_codes_for_usage_and_sign_in()
+    {
+        Run("ai", "project", "create", "!!!").Code.Should().Be(AiExit.Usage);
+        Run("ai", "whoami", "--url", "http://localhost:7300/api").Code.Should().Be(AiExit.Usage);
+
+        // Not interactive here (stdio is redirected under the test host): never starts a device flow.
+        var login = Run("ai", "login", _platform.Url);
+        login.Code.Should().Be(AiExit.NotSignedIn);
+        login.Err.Should().Contain($"pks ai login {_platform.Url}");
+
+        // A refresh token the platform no longer accepts → exit 3 with the sign-in hint.
+        new AiTokenCache(_home).Update(_platform.Url, d => d["login"]!["refreshToken"] = "aipr_revoked");
+        var who = Run("ai", "whoami");
+        who.Code.Should().Be(AiExit.NotSignedIn);
+        who.Err.Should().Contain("pks ai login");
+    }
+}

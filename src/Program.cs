@@ -1499,7 +1499,7 @@ app.Configure(config =>
 
     // ai-platform/1 client: sign in to an AI platform, create projects, get developer keys and
     // point Codex at the platform. One shared token cache with the Aspire hosting package.
-    config.AddBranch<PKS.Commands.Ai.AiSettings>("ai", ai =>
+    config.AddBranch("ai", ai =>
     {
         ai.SetDescription("Work with an AI platform that speaks ai-platform/1 (sign-in, projects, keys, Codex)");
 
@@ -1513,7 +1513,7 @@ app.Configure(config =>
             .WithDescription("Show who you are signed in as, and your projects")
             .WithExample(["ai", "whoami", "--json"]);
 
-        ai.AddBranch<PKS.Commands.Ai.AiSettings>("project", project =>
+        ai.AddBranch("project", project =>
         {
             project.SetDescription("Projects on the AI platform");
             project.AddCommand<PKS.Commands.Ai.AiProjectCreateCommand>("create")
@@ -1533,7 +1533,7 @@ app.Configure(config =>
             .WithExample(["ai", "env", "--project", "home"])
             .WithExample(["ai", "env", "--project", "home", "--app", "codex", "--json"]);
 
-        ai.AddBranch<PKS.Commands.Ai.AiSettings>("codex", codex =>
+        ai.AddBranch("codex", codex =>
         {
             codex.SetDescription("Configure Codex against the AI platform");
             codex.AddCommand<PKS.Commands.Ai.AiCodexConfigCommand>("config")
