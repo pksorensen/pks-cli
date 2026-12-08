@@ -1512,6 +1512,13 @@ app.Configure(config =>
         ai.AddCommand<PKS.Commands.Ai.AiWhoamiCommand>("whoami")
             .WithDescription("Show who you are signed in as, and your projects")
             .WithExample(["ai", "whoami", "--json"]);
+        ai.AddCommand<PKS.Commands.Ai.AiModelsCommand>("models")
+            .WithDescription("List the platform's models and where they run")
+            .WithExample(["ai", "models"]);
+        ai.AddCommand<PKS.Commands.Ai.AiUsageCommand>("usage")
+            .WithDescription("Show token usage by project, person, department or model")
+            .WithExample(["ai", "usage", "--by", "department"])
+            .WithExample(["ai", "usage", "--project", "home", "--json"]);
 
         ai.AddBranch("project", project =>
         {
@@ -1519,7 +1526,8 @@ app.Configure(config =>
             project.AddCommand<PKS.Commands.Ai.AiProjectCreateCommand>("create")
                 .WithDescription("Create (or reuse) a project, register an app and get a developer key")
                 .WithExample(["ai", "project", "create", "Home"])
-                .WithExample(["ai", "project", "create", "Service Answers", "--app", "codex", "--role", "chat", "--role", "code"]);
+                .WithExample(["ai", "project", "create", "Service Answers", "--app", "codex", "--role", "chat", "--role", "code"])
+                .WithExample(["ai", "project", "create", "Service Answers", "--department", "service", "--purpose", "Answers for service technicians", "--member", "someone@example.test"]);
             project.AddCommand<PKS.Commands.Ai.AiProjectListCommand>("list")
                 .WithDescription("List your projects")
                 .WithExample(["ai", "project", "list"]);
@@ -1539,7 +1547,7 @@ app.Configure(config =>
             codex.AddCommand<PKS.Commands.Ai.AiCodexConfigCommand>("config")
                 .WithDescription("Write the Codex provider, profile and model catalogue for a project")
                 .WithExample(["ai", "codex", "config", "--project", "home"])
-                .WithExample(["ai", "codex", "config", "--project", "home", "--no-default"]);
+                .WithExample(["ai", "codex", "config", "--project", "home", "--default"]);
         });
     });
 

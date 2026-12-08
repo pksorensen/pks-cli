@@ -27,6 +27,21 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
     public int Refreshes;
     public string Username { get; set; } = "mikkel.lund@tangkraft.test";
 
+    /// <summary>Endpoints listed under <c>extensions.agentics</c>; empty = a plain ai-platform/1 platform.</summary>
+    public List<string> Extensions { get; } = [];
+
+    /// <summary><c>extensions["agentics.profile"]</c> on <c>/me</c>, when set.</summary>
+    public JsonObject? Profile { get; set; }
+
+    /// <summary>Whether <c>/x/agentics/mcp</c> answers initialize.</summary>
+    public bool McpAnswers { get; set; } = true;
+
+    public string? LastUsageQuery;
+    public int ModelsFull;
+    public int Models304;
+    public readonly ConcurrentBag<string> MemberPuts = new();
+    public JsonObject? Pipeline { get; set; }
+
     private FakeAiPlatform(WebApplication app, string url)
     {
         _app = app;
@@ -108,8 +123,35 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             return await next(invocation);
         });
 
+        api.MapGet("/models", (HttpRequest req) =>
+        {
+            const string etag = "\"c-0123456789ab\"";
+            if (req.Headers.IfNoneMatch.ToString().Contains(etag))
+            {
+                Interlocked.Increment(ref Models304);
+                return Results.StatusCode(304);
+            }
+            Interlocked.Increment(ref ModelsFull);
+            req.HttpContext.Response.Headers.ETag = etag;
+            return Results.Json(new JsonObject
+            {
+                ["etag"] = etag,
+                ["models"] = new JsonArray(new JsonObject
+                {
+                    ["id"] = "code-eu",
+                    ["family"] = "gpt-5",
+                    ["kinds"] = new JsonArray("chat"),
+                    ["protocols"] = new JsonArray("openai.chat", "openai.responses"),
+                    ["geography"] = new JsonArray("SE"),
+                    ["attestation"] = "declared",
+                    ["pins"] = new JsonArray(),
+                    ["deprecatedAfter"] = null,
+                }),
+            });
+        });
         api.MapGet("/me", () => Results.Json(new JsonObject
         {
+            ["extensions"] = Profile is null ? null : new JsonObject { ["agentics.profile"] = Profile.DeepClone() },
             ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93",
             ["issuer"] = Url + "/idp",
             ["name"] = "Mikkel Lund",
@@ -130,6 +172,7 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
                 ["id"] = p["id"]!.GetValue<string>(),
                 ["displayName"] = p["displayName"]!.GetValue<string>(),
                 ["tier"] = p["tier"]!.GetValue<string>(),
+                ["extensions"] = p["extensions"]?.DeepClone(),
             }).ToArray()),
         }));
         api.MapPost("/projects", async (HttpRequest req) =>
@@ -151,6 +194,21 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
                 ["members"] = new JsonArray(new JsonObject { ["username"] = Username, ["membership"] = "owner" }),
                 ["apps"] = new JsonArray(),
             };
+            if ((body["extensions"] as JsonObject)?["agentics.project"] is JsonObject ap)
+            {
+                var attrs = ap.DeepClone().AsObject();
+                attrs.Remove("members");
+                attrs["owner"] = Username;
+                p["extensions"] = new JsonObject { ["agentics.project"] = attrs };
+                foreach (var m in (ap["members"] as JsonArray ?? []))
+                    p["members"]!.AsArray().Add(new JsonObject { ["username"] = m!.GetValue<string>(), ["membership"] = "member" });
+            }
+            if (Extensions.Contains("projects/{p}/git"))
+            {
+                var ext = p["extensions"] as JsonObject ?? new JsonObject { ["agentics.project"] = new JsonObject { ["owner"] = Username } };
+                p["extensions"] = ext;
+                ext["agentics.project"]!["repo"] = new JsonObject { ["remote"] = $"{Url}/x/agentics/git/{id}.git" };
+            }
             if (!_projects.TryAdd(id, p)) return Problem(409, "conflict", $"Project '{id}' exists.");
             return Results.Json(p, statusCode: 201);
         });
@@ -230,6 +288,68 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             copy.Remove("key");
             return Results.Json(copy);
         });
+        var x = app.MapGroup("/x/agentics");
+        x.AddEndpointFilter(async (invocation, next) =>
+        {
+            var path = invocation.HttpContext.Request.Path.Value ?? "";
+            if (path.EndsWith("/mcp", StringComparison.Ordinal)) return await next(invocation);
+            var auth = invocation.HttpContext.Request.Headers.Authorization.ToString();
+            var token = auth.StartsWith("Bearer ") ? auth[7..] : "";
+            if (!_validTokens.ContainsKey(token)) return Problem(401, "invalid_credential", "No bearer token.");
+            return await next(invocation);
+        });
+        x.MapGet("/usage", (HttpRequest req) =>
+        {
+            if (!Extensions.Contains("usage")) return Results.NotFound();
+            LastUsageQuery = req.QueryString.Value;
+            var groupBy = req.Query["groupBy"].ToString().Split(',', StringSplitOptions.RemoveEmptyEntries);
+            JsonObject Row(string project, string dev, string dept, string model, long tin, long tout, long reqs)
+            {
+                var r = new JsonObject();
+                foreach (var g in groupBy)
+                    r[g] = g switch { "project" => project, "developer" => dev, "department" => dept, "platformModel" => model, _ => null };
+                r["requests"] = reqs;
+                r["inputTokens"] = tin;
+                r["outputTokens"] = tout;
+                r["cachedInputTokens"] = 0;
+                return r;
+            }
+            var rows = new JsonArray(
+                Row("home", Username, "service", "code-eu", 600, 300, 3),
+                Row("radar", "anne.berg@tangkraft.test", "it", "code-eu", 200, 100, 1));
+            return Results.Json(new JsonObject
+            {
+                ["from"] = "2026-11-09T00:00:00Z",
+                ["to"] = "2026-12-09T00:00:00Z",
+                ["groupBy"] = new JsonArray(groupBy.Select(g => (JsonNode)g).ToArray()),
+                ["rows"] = rows,
+                ["totals"] = new JsonObject { ["requests"] = 4, ["inputTokens"] = 800, ["outputTokens"] = 400, ["cachedInputTokens"] = 0, ["totalTokens"] = 1200 },
+                ["notAttributed"] = new JsonObject { ["requests"] = 1, ["totalTokens"] = 800, ["byModel"] = new JsonObject { ["code-eu"] = 800 } },
+                ["fictional"] = true,
+                ["next"] = null,
+            });
+        });
+        x.MapGet("/directory", () => Results.Json(new JsonObject
+        {
+            ["departments"] = new JsonArray(
+                new JsonObject { ["key"] = "service", ["name"] = "Service & Aftermarket", ["projectCount"] = 1 },
+                new JsonObject { ["key"] = "it", ["name"] = "IT", ["projectCount"] = 1 }),
+            ["people"] = new JsonArray(),
+        }));
+        x.MapGet("/projects/{p}/pipeline", (string p) =>
+            Pipeline is null ? Problem(404, "not_found", "No pipeline.") : Results.Json(Pipeline));
+        x.MapPut("/projects/{p}/members/{u}", (string p, string u) =>
+        {
+            MemberPuts.Add($"{p}/{u}");
+            return Results.Json(new JsonObject { ["username"] = u, ["membership"] = "member" }, statusCode: 201);
+        });
+        x.MapPost("/mcp", (HttpRequest req) =>
+        {
+            if (!McpAnswers) return Results.StatusCode(502);
+            if (!req.Headers["api-key"].ToString().StartsWith("aip_", StringComparison.Ordinal)) return Results.StatusCode(401);
+            return Results.Json(new JsonObject { ["jsonrpc"] = "2.0", ["id"] = 1, ["result"] = new JsonObject { ["protocolVersion"] = "2025-06-18" } });
+        });
+
         api.MapGet("/usage", (HttpRequest req) => Results.Json(new JsonObject
         {
             ["from"] = "2026-12-01T00:00:00Z",
@@ -269,6 +389,24 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             ["openai"] = new JsonObject { ["baseUrl"] = Url + "/openai/v1" },
             ["anthropic"] = new JsonObject { ["baseUrl"] = Url + "/anthropic" },
             ["mcp"] = null,
+        },
+        ["dataBoundary"] = new JsonObject { ["max"] = new JsonArray("EU"), ["dataPlane"] = new JsonArray("SE") },
+        ["extensions"] = Extensions.Count == 0 ? null : new JsonObject
+        {
+            ["agentics"] = new JsonObject
+            {
+                ["prefix"] = "/x/agentics",
+                ["demo"] = true,
+                ["endpoints"] = new JsonArray(Extensions.Select(e => (JsonNode)e).ToArray()),
+                ["mcp"] = new JsonObject
+                {
+                    ["url"] = Url + "/x/agentics/mcp",
+                    ["serverName"] = "home",
+                    ["transport"] = "streamable-http",
+                    ["auth"] = "key",
+                    ["apps"] = true,
+                },
+            },
         },
     };
 

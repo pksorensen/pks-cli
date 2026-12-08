@@ -23,7 +23,14 @@ public static class AiCodexConfig
         string Model,
         string ReasoningEffort,
         string CatalogPath,
-        bool MakeDefault);
+        bool MakeDefault,
+        string? McpServer = null,
+        string? McpUrl = null,
+        bool McpApps = false)
+    {
+        /// <summary>The MCP table is written only with --default and when the platform offers one.</summary>
+        public bool WritesMcp => MakeDefault && McpServer is not null && McpUrl is not null;
+    }
 
     /// <summary>Top-level keys replaced when the provider becomes the default.</summary>
     public static readonly string[] DefaultKeys =
@@ -47,7 +54,11 @@ public static class AiCodexConfig
             else sections[^1].Body.Add(line);
         }
 
-        string[] owned = [$"model_providers.{e.ProviderId}", $"profiles.{e.ProviderId}"];
+        var ownedList = new List<string> { $"model_providers.{e.ProviderId}", $"profiles.{e.ProviderId}" };
+        // [mcp_servers.<name>] is owned only when this run writes it (--default). Otherwise an
+        // existing one, ours from another project or the person's own, is left byte-identical.
+        if (e.WritesMcp) ownedList.Add($"mcp_servers.{e.McpServer}");
+        var owned = ownedList.ToArray();
         bool Owned(string h) => owned.Any(o => h == o || h.StartsWith(o + ".", StringComparison.Ordinal));
         sections = sections.Where(s => !Owned(s.Header)).ToList();
 
@@ -72,6 +83,8 @@ public static class AiCodexConfig
         // and the env_key below is exactly such a variable. That is a global setting, so it is only
         // changed when the person asked pks to make the provider their default (--default).
         if (e.MakeDefault) SetKey(sections, "shell_environment_policy", "ignore_default_excludes", "true");
+        // MCP Apps (the project picker card) need the feature flag; only set when the server answered.
+        if (e.WritesMcp && e.McpApps) SetKey(sections, "features", "enable_mcp_apps", "true");
 
         var appended = new List<string>
         {
@@ -81,6 +94,15 @@ public static class AiCodexConfig
             $"env_key = {Q(e.EnvKey)}",
             "wire_api = \"responses\"",
         };
+        if (e.WritesMcp)
+        {
+            // Codex puts the env value into the header as is, and the env var holds the bare key, so
+            // the header is api-key rather than Authorization (contract P§2, O-03).
+            appended.Add("");
+            appended.Add($"[mcp_servers.{e.McpServer}]");
+            appended.Add($"url = {Q(e.McpUrl!)}");
+            appended.Add($"env_http_headers = {{ \"api-key\" = {Q(e.EnvKey)} }}");
+        }
         // The profile is its own file (ProfileFile). Codex 0.170 refuses `-p <name>` while a legacy
         // [profiles.<name>] table is in config.toml, so an old one is removed above and not rewritten.
 
@@ -125,7 +147,8 @@ public static class AiCodexConfig
     /// removes its provider and profile tables and, when one of them is the default, puts back the
     /// top-level lines that were there before (<paramref name="savedDefaults"/>). Everything else is kept.
     /// </summary>
-    public static string Remove(string existing, string platformId, IReadOnlyList<string>? savedDefaults, out IReadOnlyList<string> removed)
+    public static string Remove(string existing, string platformId, IReadOnlyList<string>? savedDefaults, out IReadOnlyList<string> removed,
+        string? mcpServer = null, bool removeMcpApps = false)
     {
         var lines = existing.Replace("\r\n", "\n").Split('\n').ToList();
         if (lines.Count > 0 && lines[^1] == "") lines.RemoveAt(lines.Count - 1);
@@ -146,12 +169,28 @@ public static class AiCodexConfig
             .Select(sec => sec.Header["model_providers.".Length..])
             .ToHashSet(StringComparer.Ordinal);
         removed = ours.Order(StringComparer.Ordinal).ToList();
-        if (ours.Count == 0) return existing;
+
+        // [mcp_servers.<name>] that pks wrote: only when its url is on this platform.
+        var removeMcp = mcpServer is not null
+                        && sections.Any(sec => sec.Header == $"mcp_servers.{mcpServer}"
+                                               && sec.Body.Any(l => KeyName(l) == "url" && Value(l) is { } url
+                                                                    && (url == platformId || url.StartsWith(platformId + "/", StringComparison.Ordinal))));
+        if (ours.Count == 0 && !removeMcp) return existing;
 
         bool Owned(string h) => ours.Any(id =>
             h == $"model_providers.{id}" || h.StartsWith($"model_providers.{id}.", StringComparison.Ordinal)
-            || h == $"profiles.{id}" || h.StartsWith($"profiles.{id}.", StringComparison.Ordinal));
+            || h == $"profiles.{id}" || h.StartsWith($"profiles.{id}.", StringComparison.Ordinal))
+            || (removeMcp && (h == $"mcp_servers.{mcpServer}" || h.StartsWith($"mcp_servers.{mcpServer}.", StringComparison.Ordinal)));
         sections = sections.Where(sec => !Owned(sec.Header)).ToList();
+        if (removeMcp && removeMcpApps)
+        {
+            var f = sections.FindIndex(sec => sec.Header == "features");
+            if (f >= 0)
+            {
+                sections[f].Body.RemoveAll(l => KeyName(l) == "enable_mcp_apps");
+                if (sections[f].Body.Skip(1).All(string.IsNullOrWhiteSpace)) sections.RemoveAt(f);
+            }
+        }
 
         var defaultProvider = top.Where(l => KeyName(l) == "model_provider").Select(Value).FirstOrDefault();
         if (defaultProvider is not null && ours.Contains(defaultProvider))
@@ -182,33 +221,41 @@ public static class AiCodexConfig
     }
 
     /// <summary>The catalogue entry Codex 0.170 needs; <c>slug</c> is the exact <c>model</c> string sent.</summary>
-    public static JsonObject Catalogue(string role, string baseUrl) => new()
+    public static JsonObject Catalogue(string role, string baseUrl) => Catalogue([role], baseUrl);
+
+    /// <summary>
+    /// One entry per granted role (P§6.1), the default role first; <c>slug</c> is the exact
+    /// <c>model</c> string sent.
+    /// </summary>
+    public static JsonObject Catalogue(IReadOnlyList<string> roles, string baseUrl) => new()
     {
-        ["models"] = new JsonArray(new JsonObject
-        {
-            ["name"] = role,
-            ["display_name"] = role,
-            ["slug"] = role,
-            ["endpoint"] = baseUrl,
-            ["max_tokens"] = 4096,
-            ["priority"] = 1,
-            ["truncation_policy"] = new JsonObject { ["mode"] = "tokens", ["limit"] = 4096 },
-            ["use_responses_lite"] = false,
-            ["multi_agent_version"] = "v1",
-            ["supported_reasoning_levels"] = new JsonArray(
-                Level("low", "Fast"), Level("medium", "Balanced"), Level("high", "Thorough"),
-                Level("xhigh", "Very thorough"), Level("max", "Maximum")),
-            ["shell_type"] = "default",
-            ["api_type"] = "azure",
-            ["api_version"] = "2024-02-01",
-            ["visibility"] = "list",
-            ["supported_in_api"] = true,
-            ["base_instructions"] = "",
-            ["supports_reasoning_summaries"] = true,
-            ["support_verbosity"] = true,
-            ["supports_parallel_tool_calls"] = true,
-            ["experimental_supported_tools"] = new JsonArray(),
-        }),
+        ["models"] = new JsonArray(roles.Distinct().Select((r, i) => (JsonNode)Entry(r, baseUrl, i + 1)).ToArray()),
+    };
+
+    private static JsonObject Entry(string role, string baseUrl, int priority) => new()
+    {
+        ["name"] = role,
+        ["display_name"] = role,
+        ["slug"] = role,
+        ["endpoint"] = baseUrl,
+        ["max_tokens"] = 4096,
+        ["priority"] = priority,
+        ["truncation_policy"] = new JsonObject { ["mode"] = "tokens", ["limit"] = 4096 },
+        ["use_responses_lite"] = false,
+        ["multi_agent_version"] = "v1",
+        ["supported_reasoning_levels"] = new JsonArray(
+            Level("low", "Fast"), Level("medium", "Balanced"), Level("high", "Thorough"),
+            Level("xhigh", "Very thorough"), Level("max", "Maximum")),
+        ["shell_type"] = "default",
+        ["api_type"] = "azure",
+        ["api_version"] = "2024-02-01",
+        ["visibility"] = "list",
+        ["supported_in_api"] = true,
+        ["base_instructions"] = "",
+        ["supports_reasoning_summaries"] = true,
+        ["support_verbosity"] = true,
+        ["supports_parallel_tool_calls"] = true,
+        ["experimental_supported_tools"] = new JsonArray(),
     };
 
     /// <summary>Replaces or appends <c>export NAME='value'</c> in an env.sh text.</summary>
@@ -245,6 +292,18 @@ public static class AiCodexConfig
             // Placed before the owned tables, so a second run gives the same file.
             sections.Add((table, [$"[{table}]", $"{key} = {value}"]));
         }
+    }
+
+    /// <summary>True when <paramref name="table"/> sets <paramref name="key"/> in a config.toml text.</summary>
+    public static bool HasKey(string existing, string table, string key)
+    {
+        string? current = null;
+        foreach (var line in existing.Replace("\r\n", "\n").Split('\n'))
+        {
+            if (HeaderName(line) is { } h) current = h;
+            else if (current == table && KeyName(line) == key) return true;
+        }
+        return false;
     }
 
     /// <summary>"[a.b]" or "[[a.b]]" → "a.b"; anything else → null.</summary>

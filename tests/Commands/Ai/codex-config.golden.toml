@@ -16,8 +16,15 @@ ignore_default_excludes = true
 [mcp_servers.someone-else]
 url = "http://localhost:9999/mcp"
 
+[features]
+enable_mcp_apps = true
+
 [model_providers.aip-home]
 name = "Tangkraft AI · home"
 base_url = "http://localhost:7300/openai/v1"
 env_key = "AI_KEY_HOME"
 wire_api = "responses"
+
+[mcp_servers.home]
+url = "http://localhost:7300/x/agentics/mcp"
+env_http_headers = { "api-key" = "AI_KEY_HOME" }

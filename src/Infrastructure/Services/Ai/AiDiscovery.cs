@@ -26,6 +26,53 @@ public sealed record AiDiscoveryDocument(
     /// <summary>The protocol name of a granted scope value ("ai.develop" → "develop").</summary>
     public string ScopeName(string scopeValue)
         => Scopes.FirstOrDefault(kv => kv.Value == scopeValue).Key ?? scopeValue;
+
+    /// <summary>The vendor member <c>extensions.agentics</c>, or null when the platform has none.</summary>
+    public JsonObject? Agentics => (Raw["extensions"] as JsonObject)?["agentics"] as JsonObject;
+
+    /// <summary>
+    /// True when <c>extensions.agentics.endpoints</c> lists <paramref name="endpoint"/> exactly
+    /// (templates as written there, e.g. <c>projects/{p}/pipeline</c>). Every extension feature is
+    /// gated on this; an unlisted one is never called.
+    /// </summary>
+    public bool HasExtension(string endpoint)
+        => ExtensionPrefix is not null
+           && Agentics?["endpoints"] is JsonArray a
+           && a.Any(n => n is JsonValue v && v.TryGetValue<string>(out var s) && s == endpoint);
+
+    /// <summary>
+    /// <c>extensions.agentics.prefix</c> as a path on the platform's own origin ("/x/agentics"), or
+    /// null when missing or pointing anywhere else (a token is sent there).
+    /// </summary>
+    public string? ExtensionPrefix
+    {
+        get
+        {
+            if (Agentics?["prefix"] is not JsonValue v || !v.TryGetValue<string>(out var p) || string.IsNullOrWhiteSpace(p)) return null;
+            if (p.StartsWith('/') && !p.StartsWith("//", StringComparison.Ordinal)) return p.TrimEnd('/');
+            return null;
+        }
+    }
+
+    /// <summary><c>{platform}{prefix}/{path}</c>, or null without extensions.</summary>
+    public string? ExtensionUrl(string path)
+        => ExtensionPrefix is { } prefix ? PlatformId + prefix + "/" + path.TrimStart('/') : null;
+
+    /// <summary>
+    /// The MCP server the platform offers through its extension (P§3 <c>extensions.agentics.mcp</c>):
+    /// only when <c>mcp</c> is listed and the URL is on the platform's own origin.
+    /// </summary>
+    public (string Name, string Url)? Mcp
+    {
+        get
+        {
+            if (!HasExtension("mcp") || Agentics?["mcp"] is not JsonObject m) return null;
+            var url = m["url"] is JsonValue u && u.TryGetValue<string>(out var us) ? us : ExtensionUrl("mcp");
+            if (url is null || !AiPlatformUrl.IsSameOrigin(url, PlatformId)) return null;
+            var name = m["serverName"] is JsonValue n && n.TryGetValue<string>(out var ns) && AiSlug.IsValidId(ns) ? ns : "home";
+            return (name, url);
+        }
+    }
 }
 
 /// <summary>

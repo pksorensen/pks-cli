@@ -44,6 +44,29 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         [CommandOption("--stage <STAGE>")]
         [Description("Stage (default: dev)")]
         public string Stage { get; set; } = "dev";
+
+        [CommandOption("--department <KEY>")]
+        [Description("Department the project belongs to (platforms with a directory)")]
+        public string? Department { get; set; }
+
+        [CommandOption("--purpose <TEXT>")]
+        [Description("One line on what the project is for")]
+        public string? Purpose { get; set; }
+
+        [CommandOption("--member <USERNAME>")]
+        [Description("Add a member; repeat for several")]
+        public string[] Members { get; set; } = [];
+    }
+
+    /// <summary><c>extensions["agentics.project"]</c> from the flags, or null when none was given.</summary>
+    public static JsonObject? ProjectExtension(string? department, string? purpose, IReadOnlyCollection<string> members)
+    {
+        if (department is null && purpose is null && members.Count == 0) return null;
+        var o = new JsonObject();
+        if (department is not null) o["department"] = department;
+        if (purpose is not null) o["purpose"] = purpose;
+        if (members.Count > 0) o["members"] = new JsonArray(members.Distinct().Select(m => (JsonNode)m).ToArray());
+        return new JsonObject { ["agentics.project"] = o };
     }
 
     protected override async Task<int> RunAsync(Settings settings)
@@ -78,6 +101,7 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         {
             var body = new JsonObject { ["id"] = id, ["displayName"] = displayName };
             if (settings.Tier is not null) body["tier"] = settings.Tier;
+            if (ProjectExtension(settings.Department, settings.Purpose, settings.Members) is { } ext) body["extensions"] = ext;
             var create = await session.CallAsync(HttpMethod.Post, "/projects", body, accept: [403, 409]);
             created = create.Ok;
             if (create.Code == 403 && Str((create.Body as JsonObject)?["code"]) != "scope_required")
@@ -90,6 +114,17 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
                 throw new AiCliException(AiExit.Error, existing.Code == 404 && !selfService
                     ? $"Project '{id}' does not exist, and this platform does not let developers create projects. Ask a platform admin."
                     : $"The project id '{id}' is taken by a project you are not a member of. Choose another with --id.");
+
+            // Re-run with --member on an existing project: add them through the members extension.
+            if (settings.Members.Length > 0 && session.Discovery.HasExtension("projects/{p}/members/{username}"))
+                foreach (var m in settings.Members.Distinct())
+                {
+                    var r = await session.ExtensionAsync(HttpMethod.Put,
+                        $"projects/{Uri.EscapeDataString(id)}/members/{Uri.EscapeDataString(m)}",
+                        new JsonObject { ["membership"] = "member" }, accept: [403, 404, 409, 422]);
+                    if (!r.Ok)
+                        System.Console.Error.WriteLine($"Could not add {m} to {id}: {r.Code} {Str((r.Body as JsonObject)?["code"])}".TrimEnd());
+                }
         }
 
         // §8.6
@@ -119,9 +154,11 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
                     ["grant"] = grant.DeepClone(),
                     ["credential"] = null,
                     ["created"] = created,
+                    ["repo"] = RepoJson(project),
                 });
             else
-                PrintSummary(project, id, displayName, settings, created, grant, null, false);
+                PrintSummary(project, id, displayName, settings, created, grant, null, false,
+                    session.Discovery.HasExtension("projects/{p}/git"));
 
             var reasons = grant["reasons"] is JsonArray ra
                 ? string.Join("; ", ra.OfType<JsonObject>().Select(r => $"{Str(r["code"])}: {Str(r["message"])}"))
@@ -154,15 +191,21 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
                     ["expiresAt"] = Str(cred["expiresAt"]),
                 },
                 ["created"] = created,
+                ["repo"] = RepoJson(project),
             });
         }
         else
         {
-            PrintSummary(project, id, displayName, settings, created, grant, cred, reused);
+            PrintSummary(project, id, displayName, settings, created, grant, cred, reused,
+                session.Discovery.HasExtension("projects/{p}/git"));
         }
 
         return AiExit.Ok;
     }
+
+    /// <summary>Top-level <c>"repo": {"remote"} | null</c> of <c>--json</c>.</summary>
+    public static JsonObject? RepoJson(JsonObject project)
+        => AiProjectAttributes.RepoRemote(project) is { } remote ? new JsonObject { ["remote"] = remote } : null;
 
     public static JsonObject RegistrationRequest(IEnumerable<string> roles, string projectName, string app,
         IReadOnlyCollection<string>? boundary = null)
@@ -192,12 +235,16 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
     }
 
     private static void PrintSummary(JsonObject project, string id, string displayName, Settings s, bool created,
-        JsonObject grant, JsonObject? cred, bool reused)
+        JsonObject grant, JsonObject? cred, bool reused, bool gitListed)
     {
         var tier = Str(project["tier"]) ?? s.Tier ?? "default";
         Row("Project", $"{id}  {Str(project["displayName"]) ?? displayName}  tier {tier}  ({(created ? "created" : "exists")})");
         Row("App", $"{s.App}  stage {s.Stage}  status {Str(grant["status"])}");
         PrintRoles(grant);
+        if (Tpm(grant, project) is { } tpm) Row("Limit", $"{tpm}/min");
+        if (Boundary(project) is { Length: > 0 } boundary) Row("Boundary", boundary);
+        if (gitListed || AiProjectAttributes.Of(project) is not null)
+            Row("Repo", AiProjectAttributes.RepoRemote(project) ?? "none");
         if (cred is not null)
         {
             var expires = AiSession.ParseTime(cred["expiresAt"]);
@@ -219,10 +266,20 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         }
     }
 
+    /// <summary>Tokens per minute: the grant's, else the project policy's.</summary>
+    internal static string? Tpm(JsonObject? grant, JsonObject? project)
+    {
+        var n = (grant?["limits"] as JsonObject)?["tokensPerMinute"] ?? ((project?["policy"] as JsonObject)?["limits"] as JsonObject)?["tokensPerMinute"];
+        return n is JsonValue ? AiUsage.Long(n).ToString("N0", System.Globalization.CultureInfo.InvariantCulture) : null;
+    }
+
+    internal static string? Boundary(JsonObject? project)
+        => (project?["policy"] as JsonObject)?["dataBoundary"] is JsonArray b ? string.Join(',', b.Select(x => x?.ToString())) : null;
+
     private static string Title(string app) => app.Length == 0 ? app : char.ToUpperInvariant(app[0]) + app[1..];
 }
 
-/// <summary><c>pks ai project list</c>: <c>GET /projects</c>.</summary>
+/// <summary><c>pks ai project list</c>: <c>GET /projects</c>, with membership and 30-day tokens.</summary>
 [Description("List the projects you can see on the platform")]
 public sealed class AiProjectListCommand(IAnsiConsole console, IOidcDiscovery oidc, IDeviceCodeLogin device)
     : AiCommand<AiSettings>(console, oidc, device)
@@ -231,25 +288,72 @@ public sealed class AiProjectListCommand(IAnsiConsole console, IOidcDiscovery oi
     {
         var session = await OpenSessionAsync(settings);
         var body = (await session.GetAsync("/projects")).Body as JsonObject ?? new JsonObject { ["projects"] = new JsonArray() };
+        var projects = (body["projects"] as JsonArray ?? []).OfType<JsonObject>().ToList();
+
+        // Membership comes from /me; tokens from usage grouped by project. Both are best effort.
+        var membership = new Dictionary<string, string>(StringComparer.Ordinal);
+        var me = await session.GetAsync("/me", accept: [403, 404]);
+        foreach (var p in ((me.Body as JsonObject)?["projects"] as JsonArray ?? []).OfType<JsonObject>())
+            if (Str(p["id"]) is { } pid && Str(p["membership"]) is { } ms) membership[pid] = ms;
+        var tokens = new Dictionary<string, long>(StringComparer.Ordinal);
+        try
+        {
+            var usage = await AiUsage.FetchAsync(session, new AiUsage.Query(null, ["project"], 30, null, null));
+            foreach (var r in (usage["rows"] as JsonArray ?? []).OfType<JsonObject>())
+                if (Str(r["project"]) is { } pid) tokens[pid] = tokens.GetValueOrDefault(pid) + AiUsage.TotalTokens(r);
+        }
+        catch (AiCliException)
+        {
+        }
+
+        foreach (var p in projects)
+        {
+            var pid = Str(p["id"]) ?? "";
+            p["membership"] = membership.TryGetValue(pid, out var m) ? m : p["membership"]?.DeepClone();
+            p["tokens30d"] = tokens.GetValueOrDefault(pid);
+        }
+
         if (settings.Json)
         {
             PrintJson(body);
             return AiExit.Ok;
         }
 
-        var table = new Table().Border(TableBorder.Simple);
-        table.AddColumn("id");
-        table.AddColumn("displayName");
-        table.AddColumn("tier");
-        foreach (var p in (body["projects"] as JsonArray ?? []).OfType<JsonObject>())
-            table.AddRow(Markup.Escape(Str(p["id"]) ?? ""), Markup.Escape(Str(p["displayName"]) ?? ""), Markup.Escape(Str(p["tier"]) ?? ""));
-        Console.Write(table);
+        foreach (var line in HumanLines(projects)) Line(line);
         return AiExit.Ok;
+    }
+
+    public static IEnumerable<string> HumanLines(IReadOnlyList<JsonObject> projects)
+    {
+        if (projects.Count == 0)
+        {
+            yield return "No projects yet. Create one: pks ai project create \"<name>\"";
+            yield break;
+        }
+        var ext = projects.Any(p => AiProjectAttributes.Of(p) is not null);
+        var headers = new List<string> { "id", "displayName", "tier", "membership", "tokens(30d)" };
+        if (ext) headers.AddRange(["department", "status"]);
+        var rows = projects.Select(p =>
+        {
+            var row = new List<string>
+            {
+                Str(p["id"]) ?? "", Str(p["displayName"]) ?? "", Str(p["tier"]) ?? "", Str(p["membership"]) ?? "—",
+                AiUsage.Long(p["tokens30d"]).ToString("N0", System.Globalization.CultureInfo.InvariantCulture),
+            };
+            if (ext)
+            {
+                var a = AiProjectAttributes.Of(p);
+                row.Add(Str(a?["department"]) ?? "—");
+                row.Add(Str(a?["status"]) ?? "—");
+            }
+            return row.ToArray();
+        });
+        foreach (var l in TableLines(headers, rows, new HashSet<int> { 4 })) yield return l;
     }
 }
 
-/// <summary><c>pks ai project show &lt;id&gt;</c>: project, grants per app at <c>dev</c>, usage.</summary>
-[Description("Show a project: policy, grants and usage")]
+/// <summary><c>pks ai project show &lt;id&gt;</c>: project, attributes, pipeline, grants per app at <c>dev</c>, usage.</summary>
+[Description("Show a project: policy, repo, pipeline, grants and usage")]
 public sealed class AiProjectShowCommand(IAnsiConsole console, IOidcDiscovery oidc, IDeviceCodeLogin device)
     : AiCommand<AiProjectShowCommand.Settings>(console, oidc, device)
 {
@@ -282,13 +386,55 @@ public sealed class AiProjectShowCommand(IAnsiConsole console, IOidcDiscovery oi
 
         var usage = (await session.GetAsync($"/usage?project={pid}&groupBy=app,platformModel", accept: [400, 403, 404, 422])).Body as JsonObject;
 
+        JsonObject? pipeline = null;
+        if (session.Discovery.HasExtension("projects/{p}/pipeline"))
+        {
+            try
+            {
+                var r = await session.ExtensionAsync(HttpMethod.Get, $"projects/{pid}/pipeline", accept: [403, 404, 500, 502, 503]);
+                pipeline = r.Ok ? r.Body as JsonObject : null;
+            }
+            catch (AiCliException)
+            {
+            }
+        }
+
         if (settings.Json)
         {
-            PrintJson(new JsonObject { ["project"] = project.DeepClone(), ["grants"] = grants, ["usage"] = usage?.DeepClone() });
+            PrintJson(new JsonObject
+            {
+                ["project"] = project.DeepClone(),
+                ["grants"] = grants,
+                ["usage"] = usage?.DeepClone(),
+                ["repo"] = AiProjectCreateCommand.RepoJson(project),
+                ["pipeline"] = pipeline?.DeepClone(),
+            });
             return AiExit.Ok;
         }
 
+        // Department key → name, when the platform has a directory.
+        string? departmentName = null;
+        var attrs = AiProjectAttributes.Of(project);
+        if (Str(attrs?["department"]) is { } deptKey)
+        {
+            departmentName = deptKey;
+            if (session.Discovery.HasExtension("directory"))
+            {
+                try
+                {
+                    var d = await session.ExtensionAsync(HttpMethod.Get, "directory", accept: [403, 404]);
+                    var match = ((d.Body as JsonObject)?["departments"] as JsonArray ?? []).OfType<JsonObject>()
+                        .FirstOrDefault(x => Str(x["key"]) == deptKey);
+                    if (Str(match?["name"]) is { } n) departmentName = n;
+                }
+                catch (AiCliException)
+                {
+                }
+            }
+        }
+
         Row("Project", $"{Str(project["id"])}  {Str(project["displayName"])}  tier {Str(project["tier"])}");
+        foreach (var line in AttributeLines(project, departmentName, session.Discovery.HasExtension("projects/{p}/git"))) Line(line);
         if (project["policy"] is JsonObject policy)
         {
             var limits = policy["limits"] as JsonObject;
@@ -298,6 +444,8 @@ public sealed class AiProjectShowCommand(IAnsiConsole console, IOidcDiscovery oi
         }
         if (project["members"] is JsonArray members)
             Row("Members", string.Join(", ", members.OfType<JsonObject>().Select(m => $"{Str(m["username"])} ({Str(m["membership"])})")));
+        if (pipeline is not null)
+            foreach (var line in PipelineLines(pipeline)) Line(line);
 
         foreach (var (app, node) in grants)
         {
@@ -315,12 +463,69 @@ public sealed class AiProjectShowCommand(IAnsiConsole console, IOidcDiscovery oi
             return AiExit.Ok;
         }
 
-        var table = new Table().Border(TableBorder.Simple).Title("Usage");
-        foreach (var c in new[] { "app", "platformModel", "requests", "inputTokens", "outputTokens" }) table.AddColumn(c);
-        foreach (var r in rows)
-            table.AddRow(Markup.Escape(Str(r["app"]) ?? "—"), Markup.Escape(Str(r["platformModel"]) ?? "—"),
-                r["requests"]?.ToString() ?? "0", r["inputTokens"]?.ToString() ?? "0", r["outputTokens"]?.ToString() ?? "0");
-        Console.Write(table);
+        Line("Usage");
+        foreach (var l in TableLines(["app", "platformModel", "requests", "inputTokens", "outputTokens"],
+                     rows.Select(r => new[]
+                     {
+                         Str(r["app"]) ?? "—", Str(r["platformModel"]) ?? "—",
+                         r["requests"]?.ToString() ?? "0", r["inputTokens"]?.ToString() ?? "0", r["outputTokens"]?.ToString() ?? "0",
+                     }), new HashSet<int> { 2, 3, 4 }))
+            Line(l);
         return AiExit.Ok;
     }
+
+    /// <summary>Purpose, Department, Status · risk · human approval, Owner, Limit, Repo (P§11).</summary>
+    public static IEnumerable<string> AttributeLines(JsonObject project, string? departmentName, bool gitListed)
+    {
+        var a = AiProjectAttributes.Of(project);
+        if (Str(a?["purpose"]) is { } purpose) yield return RowText("Purpose", purpose);
+        if ((departmentName ?? Str(a?["department"])) is { } dept) yield return RowText("Department", dept);
+        var status = new List<string>();
+        if (Str(a?["status"]) is { } st) status.Add(st);
+        if (Str(a?["riskLevel"]) is { } risk) status.Add($"risk {risk}");
+        if (a?["humanApproval"] is JsonValue ha && ha.TryGetValue<bool>(out var hav)) status.Add($"human approval {(hav ? "yes" : "no")}");
+        if (status.Count > 0) yield return RowText("Status", string.Join(" · ", status));
+        if (Str(a?["owner"]) is { } owner) yield return RowText("Owner", owner);
+        if (AiProjectCreateCommand.Tpm(null, project) is { } tpm) yield return RowText("Limit", $"{tpm}/min");
+        if (gitListed || a is not null) yield return RowText("Repo", AiProjectAttributes.RepoRemote(project) ?? "none");
+    }
+
+    /// <summary>The <c>Pipeline</c> block: DEMO, PROD and the newest five commits (P§4.3).</summary>
+    public static IEnumerable<string> PipelineLines(JsonObject pipeline)
+    {
+        var envs = pipeline["environments"] as JsonObject;
+        var demo = envs?["demo"] as JsonObject;
+        var prod = envs?["prod"] as JsonObject;
+        var pending = AiUsage.Long(pipeline["pendingChanges"]);
+        const string pad = "         ";
+
+        var demoState = Str(demo?["state"]) ?? "none";
+        var demoLine = demoState == "none" || Str(demo?["commit"]) is null
+            ? "DEMO  none"
+            : $"DEMO  {demoState} {Short(Str(demo?["commit"]))}" + (Str(demo?["url"]) is { } du ? $"  {du}" : "");
+        yield return RowText("Pipeline", demoLine);
+
+        string prodLine;
+        if (Str(prod?["commit"]) is { } pc)
+        {
+            prodLine = $"PROD  {Short(pc)}";
+            if (Str(prod?["approvedBy"]) is { } by) prodLine += $" approved by {by}";
+            if (AiSession.ParseTime(prod?["approvedOn"]) is { } on) prodLine += $" {on:yyyy-MM-dd HH:mm} UTC";
+            if (pending > 0) prodLine += $"  ({pending} pending)";
+        }
+        else
+        {
+            prodLine = pending > 0 ? $"PROD  awaiting approval ({pending} pending)" : "PROD  none";
+        }
+        yield return pad + prodLine;
+
+        foreach (var c in (pipeline["commits"] as JsonArray ?? []).OfType<JsonObject>().Take(5))
+        {
+            var when = AiSession.ParseTime(c["whenUtc"]) is { } w ? $"{w:yyyy-MM-dd HH:mm}  " : "";
+            var msg = (Str(c["message"]) ?? "").Split('\n')[0];
+            yield return pad + $"{Str(c["shortSha"]) ?? Short(Str(c["sha"]))}  {when}{Str(c["author"])}  {msg}".TrimEnd();
+        }
+    }
+
+    private static string Short(string? sha) => sha is null ? "" : sha.Length > 7 ? sha[..7] : sha;
 }

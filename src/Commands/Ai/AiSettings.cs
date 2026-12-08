@@ -77,8 +77,25 @@ public abstract class AiCommand<TSettings>(IAnsiConsole console, IOidcDiscovery 
 
     protected static void PrintJson(JsonNode? node) => System.Console.Out.WriteLine(node?.ToJsonString(Pretty) ?? "null");
 
-    /// <summary>Two-column "Label    value" lines.</summary>
-    protected static void Row(string label, string value, int width = 9) => Line(label.PadRight(width) + value);
+    /// <summary>Two-column "Label    value" lines. A label as wide as the column still gets one space.</summary>
+    protected static void Row(string label, string value, int width = 9) => Line(RowText(label, value, width));
+
+    internal static string RowText(string label, string value, int width = 9)
+        => label.PadRight(Math.Max(width, label.Length + 1)) + value;
+
+    /// <summary>
+    /// A plain, space-padded table on stdout. Not Spectre: it would wrap at the terminal width and it
+    /// writes to the injected console rather than stdout.
+    /// </summary>
+    internal static IEnumerable<string> TableLines(IReadOnlyList<string> headers, IEnumerable<string[]> rows, ISet<int>? rightAligned = null)
+    {
+        var all = rows.ToList();
+        var widths = headers.Select((h, i) => Math.Max(h.Length, all.Count == 0 ? 0 : all.Max(r => i < r.Length ? r[i].Length : 0))).ToArray();
+        string Fmt(IReadOnlyList<string> cells) => string.Join("  ", cells.Select((c, i) =>
+            rightAligned?.Contains(i) == true ? c.PadLeft(widths[i]) : c.PadRight(widths[i]))).TrimEnd();
+        yield return Fmt(headers);
+        foreach (var r in all) yield return Fmt(r);
+    }
 
     protected static string? Str(JsonNode? n) => n is JsonValue v && v.TryGetValue<string>(out var s) ? s : null;
 }

@@ -318,6 +318,11 @@ public class AiCodexConfigTests
         "aip-home", "Tangkraft AI · home", "http://localhost:7300/openai/v1", "AI_KEY_HOME", "code", "medium",
         "/home/<user>/.pks-cli/ai/codex/aip-home.models.json", makeDefault);
 
+    /// <summary>--default on a platform whose discovery lists <c>mcp</c> and whose server answered.</summary>
+    private static AiCodexConfig.Edit McpEdit(string project = "home", bool makeDefault = true, bool apps = true) => new(
+        $"aip-{project}", $"Tangkraft AI · {project}", "http://localhost:7300/openai/v1", AiEnvironment.CodexKeyVar(project), "code", "medium",
+        $"/home/<user>/.pks-cli/ai/codex/aip-{project}.models.json", makeDefault, "home", "http://localhost:7300/x/agentics/mcp", apps);
+
     private const string Existing = """
         model = "gpt-5-codex"
         approval_policy = "never"
@@ -345,7 +350,69 @@ public class AiCodexConfigTests
     public void Matches_the_golden_file()
     {
         var golden = File.ReadAllText(Path.Combine(AiFixtures.SourceDir(), "codex-config.golden.toml"));
-        AiCodexConfig.Apply(Existing, HomeEdit()).Should().Be(golden);
+        AiCodexConfig.Apply(Existing, McpEdit()).Should().Be(golden);
+    }
+
+    [Fact]
+    public void Mcp_table_and_apps_flag_are_written_with_default_and_run_twice_identically()
+    {
+        var once = AiCodexConfig.Apply(Existing, McpEdit());
+        once.Should().Contain("[features]\nenable_mcp_apps = true\n");
+        once.Should().EndWith("[mcp_servers.home]\nurl = \"http://localhost:7300/x/agentics/mcp\"\nenv_http_headers = { \"api-key\" = \"AI_KEY_HOME\" }\n");
+        AiCodexConfig.Apply(once, McpEdit()).Should().Be(once);
+    }
+
+    [Fact]
+    public void Switching_the_default_project_rebinds_the_mcp_key()
+    {
+        var home = AiCodexConfig.Apply(Existing, McpEdit("home"));
+        var radar = AiCodexConfig.Apply(home, McpEdit("radar"));
+        radar.Should().Contain("model_provider = \"aip-radar\"");
+        radar.Should().Contain("env_http_headers = { \"api-key\" = \"AI_KEY_RADAR\" }");
+        radar.Should().NotContain("\"api-key\" = \"AI_KEY_HOME\"");
+        radar.Split("[mcp_servers.home]").Length.Should().Be(2);
+        radar.Should().Contain("[model_providers.aip-home]").And.Contain("[model_providers.aip-radar]");
+        AiCodexConfig.Apply(radar, McpEdit("radar")).Should().Be(radar);
+    }
+
+    [Fact]
+    public void Without_default_an_existing_mcp_table_is_left_byte_identical()
+    {
+        var withMine = Existing + "\n[mcp_servers.home]\nurl = \"http://elsewhere/mcp\"\n";
+        var toml = AiCodexConfig.Apply(withMine, McpEdit(makeDefault: false));
+        toml.Should().Contain("[mcp_servers.home]\nurl = \"http://elsewhere/mcp\"\n");
+        toml.Should().NotContain("enable_mcp_apps");
+    }
+
+    [Fact]
+    public void Apps_flag_only_when_the_server_answered_and_person_features_survive()
+    {
+        var mine = "[features]\nsomething_else = true\n";
+        var noAnswer = AiCodexConfig.Apply(mine, McpEdit(apps: false));
+        noAnswer.Should().Contain("[mcp_servers.home]").And.NotContain("enable_mcp_apps");
+        var answered = AiCodexConfig.Apply(mine, McpEdit());
+        answered.Should().Contain("[features]\nsomething_else = true\nenable_mcp_apps = true\n");
+    }
+
+    [Fact]
+    public void Remove_takes_the_mcp_table_and_only_a_flag_pks_added()
+    {
+        var applied = AiCodexConfig.Apply("[features]\nsomething_else = true\n", McpEdit());
+        var undone = AiCodexConfig.Remove(applied, "http://localhost:7300", null, out _, "home", removeMcpApps: true);
+        undone.Should().NotContain("mcp_servers.home").And.NotContain("enable_mcp_apps").And.Contain("something_else = true");
+        var kept = AiCodexConfig.Remove(applied, "http://localhost:7300", null, out _, "home", removeMcpApps: false);
+        kept.Should().Contain("enable_mcp_apps = true").And.NotContain("mcp_servers.home");
+        // An MCP server named home on another origin is the person's, not ours.
+        var other = "[mcp_servers.home]\nurl = \"http://elsewhere/mcp\"\n";
+        AiCodexConfig.Remove(other, "http://localhost:7300", null, out _, "home", true).Should().Be(other);
+    }
+
+    [Fact]
+    public void Catalogue_lists_every_granted_role_default_first()
+    {
+        var cat = AiCodexConfig.Catalogue(["code", "chat"], "http://localhost:7300/openai/v1");
+        cat["models"]!.AsArray().Select(m => m!["slug"]!.GetValue<string>()).Should().Equal("code", "chat");
+        cat["models"]![1]!["priority"]!.GetValue<int>().Should().Be(2);
     }
 
     [Fact]
@@ -463,5 +530,72 @@ public class AiRegistrationRequestTests
     {
         var body = PKS.Commands.Ai.AiProjectCreateCommand.RegistrationRequest(["chat"], "Home", "codex");
         body.ContainsKey("dataBoundary").Should().BeFalse();
+    }
+}
+
+[Trait("Category", "Unit")]
+[Trait("Speed", "Fast")]
+public class AiPortFormattingTests
+{
+    [Fact]
+    public void Login_line_carries_the_profile_when_me_has_one()
+    {
+        var me = JsonNode.Parse("""
+            { "extensions": { "agentics.profile": { "jobTitle": "Platform owner",
+              "department": { "key": "it", "name": "IT" }, "site": "Vejle", "admin": true } } }
+            """)!.AsObject();
+        PKS.Commands.Ai.AiLoginCommand.SignedInLine("Anne Berg", "anne.berg@tangkraft.test", "develop", me)
+            .Should().Be("Signed in as Anne Berg <anne.berg@tangkraft.test> (develop) · Platform owner · IT");
+        PKS.Commands.Ai.AiLoginCommand.SignedInLine("Anne Berg", "anne.berg@tangkraft.test", "develop", null)
+            .Should().Be("Signed in as Anne Berg <anne.berg@tangkraft.test> (develop)");
+    }
+
+    [Fact]
+    public void Pipeline_block_awaiting_first_approval()
+    {
+        var p = JsonNode.Parse("""
+            { "commits": [ { "sha": "a1b2c3d4e5", "shortSha": "a1b2c3d", "message": "First\nbody", "author": "Mikkel Lund", "whenUtc": "2026-12-09T10:00:00Z" } ],
+              "environments": { "demo": { "state": "deploying", "commit": "a1b2c3d4e5", "url": null },
+                                "prod": { "state": "none", "commit": null } },
+              "pendingChanges": 1 }
+            """)!.AsObject();
+        PKS.Commands.Ai.AiProjectShowCommand.PipelineLines(p).Should().Equal(
+            "Pipeline DEMO  deploying a1b2c3d",
+            "         PROD  awaiting approval (1 pending)",
+            "         a1b2c3d  2026-12-09 10:00  Mikkel Lund  First");
+    }
+
+    [Fact]
+    public void Pipeline_block_without_a_repo()
+    {
+        var p = JsonNode.Parse("""{ "commits": [], "environments": { "demo": { "state": "none" }, "prod": { "state": "none" } }, "pendingChanges": 0 }""")!.AsObject();
+        PKS.Commands.Ai.AiProjectShowCommand.PipelineLines(p).Should().Equal("Pipeline DEMO  none", "         PROD  none");
+    }
+
+    [Fact]
+    public void Usage_aliases_and_window()
+    {
+        AiUsage.Canonical("person").Should().Be("developer");
+        AiUsage.Canonical("model").Should().Be("platformModel");
+        AiUsage.Canonical("department").Should().Be("department");
+        AiUsage.Canonical("colour").Should().BeNull();
+        var (from, to) = AiUsage.Window(new AiUsage.Query(null, ["project"], 30, null, null), new DateTimeOffset(2026, 12, 9, 15, 0, 0, TimeSpan.Zero));
+        from.Should().Be("2026-11-10");
+        to.Should().Be("2026-12-10");
+    }
+
+    [Fact]
+    public void Discovery_extension_gating_and_mcp_origin()
+    {
+        var doc = JsonNode.Parse("""
+            { "extensions": { "agentics": { "prefix": "/x/agentics", "endpoints": ["usage", "mcp"],
+              "mcp": { "url": "http://evil.test/mcp", "serverName": "home" } } } }
+            """)!.AsObject();
+        var d = new AiDiscoveryDocument("http://localhost:7300", "Tangkraft AI", null, "i", false, "c", "a", "r", "d",
+            new Dictionary<string, string>(), "l", "http://localhost:7300/api/v1", null, null, null, null, doc);
+        d.HasExtension("usage").Should().BeTrue();
+        d.HasExtension("projects/{p}/pipeline").Should().BeFalse();
+        d.ExtensionUrl("usage").Should().Be("http://localhost:7300/x/agentics/usage");
+        d.Mcp.Should().BeNull("a project key is never sent to another origin");
     }
 }

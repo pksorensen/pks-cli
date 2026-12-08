@@ -10,6 +10,9 @@ namespace PKS.Infrastructure.Services.Ai;
 /// <summary>A control-plane answer: status plus the parsed body (null when empty or not JSON).</summary>
 public sealed record AiResponse(HttpStatusCode Status, JsonNode? Body)
 {
+    /// <summary>The response's <c>ETag</c>, when it sent one.</summary>
+    public string? ETag { get; init; }
+
     public int Code => (int)Status;
     public bool Ok => Code is >= 200 and < 300;
 }
@@ -44,10 +47,12 @@ public sealed class AiSession
     public Func<DateTimeOffset> Now { get; init; } = () => DateTimeOffset.UtcNow;
 
     /// <summary>
-    /// The platform to talk to: <c>--url</c>, else <c>config.json.current</c>. Neither → exit 3.
+    /// The platform to talk to: <c>--url</c>, else <c>PKS_AI_URL</c>, else <c>config.json.current</c>.
+    /// None of them → exit 3.
     /// </summary>
     public static string ResolvePlatformId(string? url, AiTokenCache cache)
     {
+        if (string.IsNullOrWhiteSpace(url)) url = EnvironmentUrl;
         if (!string.IsNullOrWhiteSpace(url))
         {
             return AiPlatformUrl.RequirePlatformId(url);
@@ -59,6 +64,10 @@ public sealed class AiSession
                 "Sign in: pks ai login <platform url>");
         return id;
     }
+
+    /// <summary><c>PKS_AI_URL</c>, when set: the platform to use when <c>--url</c> is not given.</summary>
+    public static string? EnvironmentUrl
+        => Environment.GetEnvironmentVariable("PKS_AI_URL") is { Length: > 0 } u && !string.IsNullOrWhiteSpace(u) ? u.Trim() : null;
 
     /// <summary>Fetches discovery and enforces the issuer/audience pins.</summary>
     public static async Task<AiSession> OpenAsync(string platformId, AiTokenCache cache, HttpClient http,
@@ -148,30 +157,50 @@ public sealed class AiSession
     /// Statuses in <paramref name="accept"/> (plus 2xx) are returned; anything else is thrown as the
     /// problem's <c>detail</c> (exit 1), or exit 3 for a 401 that refresh could not cure.
     /// </summary>
-    public async Task<AiResponse> CallAsync(HttpMethod method, string path, JsonNode? body = null,
-        int[]? accept = null, CancellationToken ct = default)
-    {
-        var token = await AccessTokenAsync(ct: ct);
-        var resp = await SendAsync(method, path, body, token, ct);
-        if (resp.Code == 401)
-        {
-            token = await AccessTokenAsync(forceRefresh: true, ct: ct);
-            resp = await SendAsync(method, path, body, token, ct);
-            if (resp.Code == 401) throw Expired();
-        }
-
-        if (resp.Ok || (accept?.Contains(resp.Code) ?? false)) return resp;
-        throw Problem(resp, method, path);
-    }
+    public Task<AiResponse> CallAsync(HttpMethod method, string path, JsonNode? body = null,
+        int[]? accept = null, CancellationToken ct = default, IReadOnlyDictionary<string, string>? headers = null)
+        => CallUrlAsync(method, Discovery.ControlPlaneUrl + path, path, body, accept, headers, ct);
 
     public Task<AiResponse> GetAsync(string path, int[]? accept = null, CancellationToken ct = default)
         => CallAsync(HttpMethod.Get, path, null, accept, ct);
 
-    private async Task<AiResponse> SendAsync(HttpMethod method, string path, JsonNode? body, string token, CancellationToken ct)
+    /// <summary>
+    /// Calls the vendor extension <c>{platform}{extensions.agentics.prefix}/{path}</c> with the same
+    /// bearer token and refresh rule as <see cref="CallAsync"/>. Callers check
+    /// <see cref="AiDiscoveryDocument.HasExtension"/> first; an unlisted extension is never called.
+    /// </summary>
+    public Task<AiResponse> ExtensionAsync(HttpMethod method, string path, JsonNode? body = null,
+        int[]? accept = null, CancellationToken ct = default)
     {
-        using var req = new HttpRequestMessage(method, Discovery.ControlPlaneUrl + path);
+        var url = Discovery.ExtensionUrl(path)
+                  ?? throw new AiCliException(AiExit.Error, $"{PlatformId} offers no Agentics extensions.");
+        return CallUrlAsync(method, url, "/" + path.TrimStart('/'), body, accept, null, ct);
+    }
+
+    private async Task<AiResponse> CallUrlAsync(HttpMethod method, string url, string label, JsonNode? body,
+        int[]? accept, IReadOnlyDictionary<string, string>? headers, CancellationToken ct)
+    {
+        var token = await AccessTokenAsync(ct: ct);
+        var resp = await SendAsync(method, url, body, token, headers, ct);
+        if (resp.Code == 401)
+        {
+            token = await AccessTokenAsync(forceRefresh: true, ct: ct);
+            resp = await SendAsync(method, url, body, token, headers, ct);
+            if (resp.Code == 401) throw Expired();
+        }
+
+        if (resp.Ok || (accept?.Contains(resp.Code) ?? false)) return resp;
+        throw Problem(resp, method, label);
+    }
+
+    private async Task<AiResponse> SendAsync(HttpMethod method, string url, JsonNode? body, string token,
+        IReadOnlyDictionary<string, string>? headers, CancellationToken ct)
+    {
+        using var req = new HttpRequestMessage(method, url);
         req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
         req.Headers.Accept.ParseAdd("application/json");
+        if (headers is not null)
+            foreach (var (k, v) in headers) req.Headers.TryAddWithoutValidation(k, v);
         if (body is not null)
             req.Content = new StringContent(body.ToJsonString(), Encoding.UTF8, "application/json");
 
@@ -185,7 +214,7 @@ public sealed class AiSession
                 try { node = JsonNode.Parse(text); }
                 catch (JsonException) { node = JsonValue.Create(text); }
             }
-            return new AiResponse(resp.StatusCode, node);
+            return new AiResponse(resp.StatusCode, node) { ETag = resp.Headers.ETag?.ToString() };
         }
         catch (HttpRequestException ex)
         {

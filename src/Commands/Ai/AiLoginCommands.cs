@@ -25,9 +25,9 @@ public sealed class AiLoginCommand(IAnsiConsole console, IOidcDiscovery oidc, ID
 
     protected override async Task<int> RunAsync(Settings settings)
     {
-        var url = settings.PlatformUrl ?? settings.Url;
+        var url = settings.PlatformUrl ?? settings.Url ?? AiSession.EnvironmentUrl;
         if (string.IsNullOrWhiteSpace(url))
-            throw new AiCliException(AiExit.Usage, "Which platform? Usage: pks ai login <url>");
+            throw new AiCliException(AiExit.Usage, "Which platform? Usage: pks ai login <url> (or set PKS_AI_URL)");
         var platformId = AiPlatformUrl.RequirePlatformId(url);
 
         var discovery = await new AiDiscovery(Http).FetchAsync(platformId);
@@ -127,10 +127,33 @@ public sealed class AiLoginCommand(IAnsiConsole console, IOidcDiscovery oidc, ID
         }
         else
         {
-            Line($"Signed in as {name} <{username}> ({scopeNames})");
+            // The profile is a vendor extension on /me (agentics.profile); it never fails a sign-in.
+            JsonObject? me = null;
+            try
+            {
+                var r = await session.GetAsync("/me", accept: [400, 403, 404, 500, 502, 503]);
+                me = r.Ok ? r.Body as JsonObject : null;
+            }
+            catch (AiCliException)
+            {
+            }
+            Line(SignedInLine(name, username, scopeNames, me));
         }
 
         return AiExit.Ok;
+    }
+
+    /// <summary>
+    /// <c>Signed in as &lt;name&gt; &lt;username&gt; (develop) · &lt;jobTitle&gt; · &lt;department.name&gt;</c>;
+    /// the profile parts only when <c>/me</c> carries them.
+    /// </summary>
+    public static string SignedInLine(string? name, string? username, string scopeNames, JsonObject? me)
+    {
+        var line = $"Signed in as {name} <{username}> ({scopeNames})";
+        var profile = AiWhoamiCommand.Profile(me);
+        if (Str(profile?["jobTitle"]) is { } title) line += $" · {title}";
+        if (AiWhoamiCommand.DepartmentName(profile) is { } dept) line += $" · {dept}";
+        return line;
     }
 
     /// <summary>stdin and stdout are terminals, <c>CI</c> is not set, and the flag is not given.</summary>
@@ -185,11 +208,34 @@ public sealed class AiWhoamiCommand(IAnsiConsole console, IOidcDiscovery oidc, I
             return AiExit.Ok;
         }
 
-        var scopes = me["scopes"] is JsonArray a ? string.Join(' ', a.Select(n => n?.ToString())) : "";
-        Line($"{Str(me["name"])} <{Str(me["username"])}>  {scopes}");
-        if (me["projects"] is JsonArray projects)
-            foreach (var p in projects.OfType<JsonObject>())
-                Line($"{Str(p["id"])}  {Str(p["displayName"])}  {Str(p["membership"])}");
+        foreach (var line in HumanLines(me)) Line(line);
         return AiExit.Ok;
     }
+
+    /// <summary>The human output of <c>whoami</c>: the person, the profile rows (when the platform has
+    /// a directory) and the projects.</summary>
+    public static IEnumerable<string> HumanLines(JsonObject me)
+    {
+        var scopes = me["scopes"] is JsonArray a ? string.Join(' ', a.Select(n => n?.ToString())) : "";
+        yield return $"{Str(me["name"])} <{Str(me["username"])}>  {scopes}";
+        var profile = Profile(me);
+        if (Str(profile?["jobTitle"]) is { } title) yield return "Title".PadRight(12) + title;
+        if (DepartmentName(profile) is { } dept) yield return "Department".PadRight(12) + dept;
+        if (Str(profile?["site"]) is { } site) yield return "Site".PadRight(12) + site;
+        if (me["projects"] is JsonArray projects)
+            foreach (var p in projects.OfType<JsonObject>())
+                yield return $"{Str(p["id"])}  {Str(p["displayName"])}  {Str(p["membership"])}";
+    }
+
+    /// <summary><c>extensions["agentics.profile"]</c> of a <c>/me</c> answer, when present.</summary>
+    public static JsonObject? Profile(JsonObject? me)
+        => (me?["extensions"] as JsonObject)?["agentics.profile"] as JsonObject;
+
+    /// <summary><c>department.name</c>, else <c>department.key</c>, else a plain string department.</summary>
+    public static string? DepartmentName(JsonObject? profile) => profile?["department"] switch
+    {
+        JsonObject d => Str(d["name"]) ?? Str(d["key"]),
+        JsonValue v when v.TryGetValue<string>(out var s) && s.Length > 0 => s,
+        _ => null,
+    };
 }

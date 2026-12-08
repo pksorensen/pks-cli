@@ -136,6 +136,14 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         [Description("Only add the provider and profile (the default; kept for older scripts)")]
         public bool NoDefault { get; set; }
 
+        [CommandOption("--no-mcp")]
+        [Description("With --default: do not write the platform's MCP server into Codex")]
+        public bool NoMcp { get; set; }
+
+        [CommandOption("--no-profile", IsHidden = true)]
+        [Description("Accepted for older scripts; does nothing")]
+        public bool NoProfile { get; set; }
+
         public bool MakeDefault => Default && !NoDefault;
     }
 
@@ -155,7 +163,15 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         AiTokenCache.EnsureDir(session.Cache.Home);
         AiTokenCache.EnsureDir(session.Cache.CodexDir);
         var catalogPath = Path.Combine(session.Cache.CodexDir, $"{providerId}.models.json");
-        AiTokenCache.WriteAtomic(catalogPath, AiCodexConfig.Catalogue(settings.Model, b.OpenAiBaseUrl));
+        // Every granted role, the chosen one first (P§6.1).
+        var catalogRoles = new List<string> { settings.Model };
+        catalogRoles.AddRange(b.Roles.Where(r => r != settings.Model));
+        AiTokenCache.WriteAtomic(catalogPath, AiCodexConfig.Catalogue(catalogRoles, b.OpenAiBaseUrl));
+
+        // 2b. MCP: only with --default (the key bound to the server is the default project's), only
+        // when discovery lists it, and the MCP Apps flag only when the server answers initialize.
+        var mcp = settings.MakeDefault && !settings.NoMcp ? session.Discovery.Mcp : null;
+        var mcpApps = mcp is { } m && await AiMcpProbe.InitializeAsync(Http, m.Url, b.Key);
 
         // 3. config.toml in place, .bak first, untouched when nothing changes
         var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } ch
@@ -165,6 +181,9 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         var configPath = Path.Combine(codexHome, "config.toml");
         var existing = File.Exists(configPath) ? await File.ReadAllTextAsync(configPath) : "";
         if (settings.MakeDefault) AiCodexDefaults.SaveOnce(session.Cache, codexHome, existing);
+        if (mcp is { } rec)
+            AiCodexDefaults.RecordMcp(session.Cache, codexHome, rec.Name,
+                mcpApps && !AiCodexConfig.HasKey(existing, "features", "enable_mcp_apps"));
         var edit = new AiCodexConfig.Edit(
             providerId,
             $"{session.Discovery.Name} · {b.Project}",
@@ -173,7 +192,10 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
             settings.Model,
             "medium",
             Path.GetFullPath(catalogPath),
-            settings.MakeDefault);
+            settings.MakeDefault,
+            mcp?.Name,
+            mcp?.Url,
+            mcpApps);
         var updated = AiCodexConfig.Apply(existing, edit);
         var changed = updated != existing;
         var profilePath = Path.Combine(codexHome, $"{providerId}.config.toml");
@@ -213,6 +235,7 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
                 ["default"] = settings.MakeDefault,
                 ["profile"] = providerId,
                 ["profilePath"] = profilePath,
+                ["mcp"] = McpJson(session.Discovery, mcp, mcpApps, b.Project),
             });
             return AiExit.Ok;
         }
@@ -222,9 +245,65 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         Row("Profile", profilePath, 10);
         Row("Catalogue", Path.GetFullPath(catalogPath), 10);
         Row("Key", $"{envKey} in {envPath}", 10);
+        if (mcp is { } shown)
+        {
+            Row("MCP", $"{shown.Name}  {shown.Url}" + (mcpApps ? "  (apps)" : "  (no answer yet; apps not enabled)"), 10);
+            Row("Picker #1", b.Project, 10);
+        }
         Line($"Run: source {envPath}");
         Line(settings.MakeDefault ? "Then: codex" : $"Then: codex -p {providerId}");
         return AiExit.Ok;
+    }
+
+    /// <summary><c>--json .mcp</c>: null when the platform offers no MCP server.</summary>
+    private static JsonObject? McpJson(AiDiscoveryDocument d, (string Name, string Url)? written, bool apps, string project)
+    {
+        var offered = written ?? d.Mcp;
+        if (offered is not { } o) return null;
+        return new JsonObject
+        {
+            ["server"] = o.Name,
+            ["url"] = o.Url,
+            ["written"] = written is not null,
+            ["apps"] = written is not null && apps,
+            ["pickerFirst"] = written is not null ? project : null,
+        };
+    }
+}
+
+/// <summary>
+/// A short MCP <c>initialize</c> against the platform's MCP server with the project key: does it
+/// answer? Its own few-second timeout, so a cold or missing server never stalls a project switch.
+/// </summary>
+public static class AiMcpProbe
+{
+    public static async Task<bool> InitializeAsync(HttpClient http, string url, string key, TimeSpan? timeout = null)
+    {
+        using var cts = new CancellationTokenSource(timeout ?? TimeSpan.FromSeconds(4));
+        try
+        {
+            using var req = new HttpRequestMessage(HttpMethod.Post, url);
+            req.Headers.TryAddWithoutValidation("api-key", key);
+            req.Headers.TryAddWithoutValidation("Accept", "application/json, text/event-stream");
+            req.Content = new StringContent(new JsonObject
+            {
+                ["jsonrpc"] = "2.0",
+                ["id"] = 1,
+                ["method"] = "initialize",
+                ["params"] = new JsonObject
+                {
+                    ["protocolVersion"] = "2025-06-18",
+                    ["capabilities"] = new JsonObject(),
+                    ["clientInfo"] = new JsonObject { ["name"] = "pks ai", ["version"] = "1" },
+                },
+            }.ToJsonString(), System.Text.Encoding.UTF8, "application/json");
+            using var resp = await http.SendAsync(req, HttpCompletionOption.ResponseHeadersRead, cts.Token);
+            return resp.IsSuccessStatusCode;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or OperationCanceledException)
+        {
+            return false;
+        }
     }
 }
 
@@ -239,6 +318,22 @@ public static class AiCodexDefaults
         var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
             System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(codexHome))), 0, 8).ToLowerInvariant();
         return Path.Combine(cache.CodexDir, $"defaults-{hash}.json");
+    }
+
+    /// <summary>
+    /// Records the MCP server name pks writes (logout runs without discovery) and whether pks, not
+    /// the person, turned on <c>enable_mcp_apps</c>. Once recorded as added, it stays so.
+    /// </summary>
+    public static void RecordMcp(AiTokenCache cache, string codexHome, string server, bool appsAddedNow)
+    {
+        var path = PathFor(cache, codexHome);
+        var doc = File.Exists(path) ? JsonNode.Parse(File.ReadAllText(path)) as JsonObject ?? new JsonObject() : new JsonObject();
+        var before = doc["mcpAppsAdded"] is JsonValue v && v.TryGetValue<bool>(out var b) && b;
+        doc["codexHome"] ??= Path.GetFullPath(codexHome);
+        doc["mcpServer"] = server;
+        doc["mcpAppsAdded"] = before || appsAddedNow;
+        AiTokenCache.EnsureDir(cache.CodexDir);
+        AiTokenCache.WriteAtomic(path, doc);
     }
 
     public static void SaveOnce(AiTokenCache cache, string codexHome, string existing)
@@ -266,10 +361,16 @@ public static class AiCodexDefaults
         if (!File.Exists(configPath)) return [];
         var savedPath = PathFor(cache, codexHome);
         List<string>? saved = null;
-        if (File.Exists(savedPath) && JsonNode.Parse(File.ReadAllText(savedPath))?["lines"] is JsonArray a)
-            saved = a.Select(n => n?.ToString() ?? "").ToList();
+        string mcpServer = "home";
+        var mcpAppsAdded = false;
+        if (File.Exists(savedPath) && JsonNode.Parse(File.ReadAllText(savedPath)) is JsonObject rec)
+        {
+            if (rec["lines"] is JsonArray a) saved = a.Select(n => n?.ToString() ?? "").ToList();
+            if (rec["mcpServer"] is JsonValue ms && ms.TryGetValue<string>(out var msv) && AiSlug.IsValidId(msv)) mcpServer = msv;
+            mcpAppsAdded = rec["mcpAppsAdded"] is JsonValue ma && ma.TryGetValue<bool>(out var mav) && mav;
+        }
         var existing = File.ReadAllText(configPath);
-        var updated = AiCodexConfig.Remove(existing, platformId, saved, out var removed);
+        var updated = AiCodexConfig.Remove(existing, platformId, saved, out var removed, mcpServer, mcpAppsAdded);
         foreach (var id in removed)
         {
             var profile = Path.Combine(codexHome, $"{id}.config.toml");
@@ -281,7 +382,8 @@ public static class AiCodexDefaults
             var tmp = configPath + ".tmp";
             File.WriteAllText(tmp, updated, new System.Text.UTF8Encoding(false));
             File.Move(tmp, configPath, overwrite: true);
-            if (!updated.Contains("model_provider = \"aip-", StringComparison.Ordinal) && File.Exists(savedPath)) File.Delete(savedPath);
+            if (!updated.Contains("model_provider = \"aip-", StringComparison.Ordinal)
+                && !AiCodexConfig.HasKey(updated, $"mcp_servers.{mcpServer}", "url") && File.Exists(savedPath)) File.Delete(savedPath);
         }
         return removed;
     }
