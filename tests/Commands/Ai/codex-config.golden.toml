@@ -1,0 +1,28 @@
+model_catalog_json = "/home/<user>/.pks-cli/ai/codex/aip-home.models.json"
+model_reasoning_effort = "medium"
+model_provider = "aip-home"
+model = "code"
+suppress_unstable_features_warning = true
+check_for_update_on_startup = false
+approval_policy = "never"
+
+[projects."/workspaces/tangkraft"]
+trust_level = "trusted"
+
+[shell_environment_policy]
+inherit = "all"
+ignore_default_excludes = true
+
+[mcp_servers.someone-else]
+url = "http://localhost:9999/mcp"
+
+[model_providers.aip-home]
+name = "Tangkraft AI · home"
+base_url = "http://localhost:7300/openai/v1"
+env_key = "AI_KEY_HOME"
+wire_api = "responses"
+
+[profiles.aip-home]
+model = "code"
+model_provider = "aip-home"
+model_catalog_json = "/home/<user>/.pks-cli/ai/codex/aip-home.models.json"

@@ -448,3 +448,6 @@ src/Infrastructure/Resources/heypoul-win-amd64.exe
 **/_review/
 nupkg-local/
 src/nupkg/pks-cli.6.17.0.nupkg
+
+# Local scratch (heavy output, isolated PKS_AI_HOME/CODEX_HOME for manual runs)
+.local/

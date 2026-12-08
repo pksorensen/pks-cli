@@ -1,0 +1,33 @@
+{
+  "version": 1,
+  "platformId": "http://localhost:7300",
+  "pinned": { "issuer": "http://localhost:7300/idp", "audience": "http://localhost:7300", "clientId": "aip-cli" },
+  "login": {
+    "subject": "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93",
+    "username": "mikkel.lund@tangkraft.test",
+    "name": "Mikkel Lund",
+    "scope": "ai.develop",
+    "accessToken": "eyJhbGciOiJSUzI1NiJ9.e30.c2lnbmF0dXJl",
+    "accessTokenExpiresAt": "2026-12-08T11:00:00Z",
+    "refreshToken": "aipr_ZmljdGlvbmFsLXJlZnJlc2gtdG9rZW4tZm9yLXRlc3Rz",
+    "obtainedAt": "2026-12-08T10:00:00Z"
+  },
+  "keys": {
+    "home/codex/dev": {
+      "credentialId": "cred_01JF0Q8V7M3T2K9XWZ4R6B1N5C",
+      "key": "aip_ZmljdGlvbmFsLWRldmVsb3Blci1rZXktY29kZXg",
+      "holder": "developer",
+      "createdAt": "2026-12-08T10:00:05Z",
+      "expiresAt": "2026-12-08T22:00:05Z"
+    },
+    "home/home/dev": {
+      "credentialId": "cred_01JF0Q9A1B2C3D4E5F6G7H8J9K",
+      "key": "aip_ZmljdGlvbmFsLWRldmVsb3Blci1rZXktcG9ydGFs",
+      "holder": "developer",
+      "createdAt": "2026-12-08T10:01:00Z",
+      "expiresAt": "2026-12-08T22:01:00Z"
+    }
+  },
+  "defaults": { "project": "home" },
+  "x-unknown-member-must-survive-rewrite": { "keep": true }
+}

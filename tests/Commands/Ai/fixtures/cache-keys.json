@@ -1,0 +1,22 @@
+[
+  {
+    "fetched": "http://localhost:7300",
+    "canonical": "http://localhost:7300",
+    "key": "323a5a8f4ecbffc2"
+  },
+  {
+    "fetched": "HTTP://LocalHost:7300/",
+    "canonical": "http://localhost:7300",
+    "key": "323a5a8f4ecbffc2"
+  },
+  {
+    "fetched": "http://localhost:5810",
+    "canonical": "http://localhost:5810",
+    "key": "57acc2f33825d008"
+  },
+  {
+    "fetched": "https://ai.tangkraft.test:443",
+    "canonical": "https://ai.tangkraft.test",
+    "key": "41bd6734b3eda50d"
+  }
+]

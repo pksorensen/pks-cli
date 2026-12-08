@@ -1,0 +1,188 @@
+using System.Text;
+using System.Text.Json.Nodes;
+
+namespace PKS.Infrastructure.Services.Ai;
+
+/// <summary>
+/// The Codex side of <c>pks ai codex config</c> (contracts C§10): the model catalogue and an
+/// in-place edit of <c>config.toml</c>.
+///
+/// <para>
+/// The edit is line based on purpose. Codex (and Codex Desktop) write tables this tool must leave
+/// byte-identical, so the file is never rebuilt: every table that is not owned is kept, the owned
+/// tables are removed and re-appended, and <c>[shell_environment_policy]</c> is edited in place.
+/// </para>
+/// </summary>
+public static class AiCodexConfig
+{
+    public sealed record Edit(
+        string ProviderId,
+        string ProviderName,
+        string BaseUrl,
+        string EnvKey,
+        string Model,
+        string ReasoningEffort,
+        string CatalogPath,
+        bool MakeDefault);
+
+    /// <summary>Top-level keys replaced when the provider becomes the default.</summary>
+    public static readonly string[] DefaultKeys =
+    [
+        "model_catalog_json", "model_reasoning_effort", "model_provider", "model",
+        "suppress_unstable_features_warning", "check_for_update_on_startup",
+    ];
+
+    public static string Apply(string existing, Edit e)
+    {
+        var lines = existing.Replace("\r\n", "\n").Split('\n').ToList();
+        if (lines.Count > 0 && lines[^1] == "") lines.RemoveAt(lines.Count - 1);
+
+        var top = new List<string>();
+        var sections = new List<(string Header, List<string> Body)>();
+        foreach (var line in lines)
+        {
+            var header = HeaderName(line);
+            if (header is not null) sections.Add((header, [line]));
+            else if (sections.Count == 0) top.Add(line);
+            else sections[^1].Body.Add(line);
+        }
+
+        string[] owned = [$"model_providers.{e.ProviderId}", $"profiles.{e.ProviderId}"];
+        bool Owned(string h) => owned.Any(o => h == o || h.StartsWith(o + ".", StringComparison.Ordinal));
+        sections = sections.Where(s => !Owned(s.Header)).ToList();
+
+        var catalog = e.CatalogPath.Replace('\\', '/');
+
+        if (e.MakeDefault)
+        {
+            top = top.Where(l => !DefaultKeys.Contains(KeyName(l))).ToList();
+            top.InsertRange(0,
+            [
+                $"model_catalog_json = {Q(catalog)}",
+                $"model_reasoning_effort = {Q(e.ReasoningEffort)}",
+                $"model_provider = {Q(e.ProviderId)}",
+                $"model = {Q(e.Model)}",
+                "suppress_unstable_features_warning = true",
+                "check_for_update_on_startup = false",
+            ]);
+        }
+        while (top.Count > 0 && string.IsNullOrWhiteSpace(top[^1])) top.RemoveAt(top.Count - 1);
+
+        // Codex drops every variable named *KEY* from its shell unless the default excludes are off,
+        // and the env_key below is exactly such a variable.
+        SetKey(sections, "shell_environment_policy", "ignore_default_excludes", "true");
+
+        var appended = new List<string>
+        {
+            $"[model_providers.{e.ProviderId}]",
+            $"name = {Q(e.ProviderName)}",
+            $"base_url = {Q(e.BaseUrl)}",
+            $"env_key = {Q(e.EnvKey)}",
+            "wire_api = \"responses\"",
+            "",
+            $"[profiles.{e.ProviderId}]",
+            $"model = {Q(e.Model)}",
+            $"model_provider = {Q(e.ProviderId)}",
+            $"model_catalog_json = {Q(catalog)}",
+        };
+
+        var all = new List<string>(top);
+        foreach (var s in sections)
+        {
+            if (all.Count > 0 && !string.IsNullOrWhiteSpace(all[^1]) && !string.IsNullOrWhiteSpace(s.Body[0])) all.Add("");
+            all.AddRange(s.Body);
+        }
+        while (all.Count > 0 && string.IsNullOrWhiteSpace(all[^1])) all.RemoveAt(all.Count - 1);
+        if (all.Count > 0) all.Add("");
+        all.AddRange(appended);
+
+        var sb = new StringBuilder();
+        foreach (var l in all) sb.Append(l).Append('\n');
+        return sb.ToString();
+    }
+
+    /// <summary>The catalogue entry Codex 0.170 needs; <c>slug</c> is the exact <c>model</c> string sent.</summary>
+    public static JsonObject Catalogue(string role, string baseUrl) => new()
+    {
+        ["models"] = new JsonArray(new JsonObject
+        {
+            ["name"] = role,
+            ["display_name"] = role,
+            ["slug"] = role,
+            ["endpoint"] = baseUrl,
+            ["max_tokens"] = 4096,
+            ["priority"] = 1,
+            ["truncation_policy"] = new JsonObject { ["mode"] = "tokens", ["limit"] = 4096 },
+            ["use_responses_lite"] = false,
+            ["multi_agent_version"] = "v1",
+            ["supported_reasoning_levels"] = new JsonArray(
+                Level("low", "Fast"), Level("medium", "Balanced"), Level("high", "Thorough"),
+                Level("xhigh", "Very thorough"), Level("max", "Maximum")),
+            ["shell_type"] = "default",
+            ["api_type"] = "azure",
+            ["api_version"] = "2024-02-01",
+            ["visibility"] = "list",
+            ["supported_in_api"] = true,
+            ["base_instructions"] = "",
+            ["supports_reasoning_summaries"] = true,
+            ["support_verbosity"] = true,
+            ["supports_parallel_tool_calls"] = true,
+            ["experimental_supported_tools"] = new JsonArray(),
+        }),
+    };
+
+    /// <summary>Replaces or appends <c>export NAME='value'</c> in an env.sh text.</summary>
+    public static string UpsertExport(string? existing, string name, string value)
+    {
+        var line = $"export {name}={AiEnvironment.ShellQuote(value)}";
+        var lines = string.IsNullOrEmpty(existing)
+            ? ["# AI platform keys, written by pks ai codex config. Source this file; do not commit it."]
+            : existing.Replace("\r\n", "\n").TrimEnd('\n').Split('\n').ToList();
+        var at = lines.FindIndex(l => l.StartsWith($"export {name}=", StringComparison.Ordinal));
+        if (at >= 0) lines[at] = line;
+        else lines.Add(line);
+        return string.Join('\n', lines) + "\n";
+    }
+
+    private static JsonObject Level(string effort, string description)
+        => new() { ["effort"] = effort, ["description"] = description };
+
+    private static string Q(string s) => "\"" + s.Replace("\\", "\\\\").Replace("\"", "\\\"") + "\"";
+
+    private static void SetKey(List<(string Header, List<string> Body)> sections, string table, string key, string value)
+    {
+        var i = sections.FindIndex(s => s.Header == table);
+        if (i >= 0)
+        {
+            var body = sections[i].Body;
+            body.RemoveAll(l => KeyName(l) == key);
+            var insertAt = body.Count;
+            while (insertAt > 1 && string.IsNullOrWhiteSpace(body[insertAt - 1])) insertAt--;
+            body.Insert(insertAt, $"{key} = {value}");
+        }
+        else
+        {
+            // Placed before the owned tables, so a second run gives the same file.
+            sections.Add((table, [$"[{table}]", $"{key} = {value}"]));
+        }
+    }
+
+    /// <summary>"[a.b]" or "[[a.b]]" → "a.b"; anything else → null.</summary>
+    private static string? HeaderName(string line)
+    {
+        var t = line.Trim();
+        if (t.StartsWith("[[", StringComparison.Ordinal) && t.Contains("]]"))
+            return t[2..t.IndexOf("]]", StringComparison.Ordinal)].Trim();
+        if (t.StartsWith('[') && t.Contains(']'))
+            return t[1..t.IndexOf(']')].Trim().Replace("\"", "");
+        return null;
+    }
+
+    private static string KeyName(string line)
+    {
+        var t = line.TrimStart();
+        if (t.StartsWith('#')) return "";
+        var eq = t.IndexOf('=');
+        return eq <= 0 ? "" : t[..eq].Trim().Trim('"');
+    }
+}

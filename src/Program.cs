@@ -171,6 +171,12 @@ var isAgentIdentity = commandArgs.Length >= 3
         || commandArgs[2].Equals("fetch", StringComparison.OrdinalIgnoreCase));
 if (isAgentIdentity) noLogo = true;
 
+// `pks ai …` prints contract-fixed lines, `export` lines (`ai env`) and `--json` documents that
+// scripts parse; the banner and the first-time confirm would corrupt stdout or block a pty login.
+var isAiPlatform = commandArgs.Length >= 2
+    && commandArgs[1].Equals("ai", StringComparison.OrdinalIgnoreCase);
+if (isAiPlatform) noLogo = true;
+
 // Enable debug output when --debug flag is passed
 if (commandArgs.Any(a => a.Equals("--debug", StringComparison.OrdinalIgnoreCase)))
     Environment.SetEnvironmentVariable("PKS_DEBUG", "1");
@@ -1490,6 +1496,52 @@ app.Configure(config =>
         .WithExample(["opencode"])
         .WithExample(["opencode", "--model", "glm-5.2"])
         .WithExample(["opencode", "--model", "kimi-k3"]);
+
+    // ai-platform/1 client: sign in to an AI platform, create projects, get developer keys and
+    // point Codex at the platform. One shared token cache with the Aspire hosting package.
+    config.AddBranch<PKS.Commands.Ai.AiSettings>("ai", ai =>
+    {
+        ai.SetDescription("Work with an AI platform that speaks ai-platform/1 (sign-in, projects, keys, Codex)");
+
+        ai.AddCommand<PKS.Commands.Ai.AiLoginCommand>("login")
+            .WithDescription("Sign in to an AI platform with the device flow")
+            .WithExample(["ai", "login", "http://localhost:7300"]);
+        ai.AddCommand<PKS.Commands.Ai.AiLogoutCommand>("logout")
+            .WithDescription("Forget the sign-in and cached keys for a platform")
+            .WithExample(["ai", "logout"]);
+        ai.AddCommand<PKS.Commands.Ai.AiWhoamiCommand>("whoami")
+            .WithDescription("Show who you are signed in as, and your projects")
+            .WithExample(["ai", "whoami", "--json"]);
+
+        ai.AddBranch<PKS.Commands.Ai.AiSettings>("project", project =>
+        {
+            project.SetDescription("Projects on the AI platform");
+            project.AddCommand<PKS.Commands.Ai.AiProjectCreateCommand>("create")
+                .WithDescription("Create (or reuse) a project, register an app and get a developer key")
+                .WithExample(["ai", "project", "create", "Home"])
+                .WithExample(["ai", "project", "create", "Service Answers", "--app", "codex", "--role", "chat", "--role", "code"]);
+            project.AddCommand<PKS.Commands.Ai.AiProjectListCommand>("list")
+                .WithDescription("List your projects")
+                .WithExample(["ai", "project", "list"]);
+            project.AddCommand<PKS.Commands.Ai.AiProjectShowCommand>("show")
+                .WithDescription("Show a project's policy, grants and usage")
+                .WithExample(["ai", "project", "show", "home"]);
+        });
+
+        ai.AddCommand<PKS.Commands.Ai.AiEnvCommand>("env")
+            .WithDescription("Print AI_* / OPENAI_* variables for a registration")
+            .WithExample(["ai", "env", "--project", "home"])
+            .WithExample(["ai", "env", "--project", "home", "--app", "codex", "--json"]);
+
+        ai.AddBranch<PKS.Commands.Ai.AiSettings>("codex", codex =>
+        {
+            codex.SetDescription("Configure Codex against the AI platform");
+            codex.AddCommand<PKS.Commands.Ai.AiCodexConfigCommand>("config")
+                .WithDescription("Write the Codex provider, profile and model catalogue for a project")
+                .WithExample(["ai", "codex", "config", "--project", "home"])
+                .WithExample(["ai", "codex", "config", "--project", "home", "--no-default"]);
+        });
+    });
 
     // Add Azure branch command
     config.AddBranch<PKS.Commands.Azure.AzureSettings>("azure", azure =>
