@@ -155,7 +155,8 @@ public sealed class AiLogoutCommand(IAnsiConsole console, IOidcDiscovery oidc, I
         if (settings.Json)
             PrintJson(new JsonObject
             {
-                ["platformId"] = platformId, ["signedOut"] = deleted,
+                ["platformId"] = platformId,
+                ["signedOut"] = deleted,
                 ["codexProfilesRemoved"] = new JsonArray(removed.Select(r => (JsonNode)r).ToArray()),
             });
         else

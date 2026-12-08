@@ -52,8 +52,12 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
     {
         var payload = new JsonObject
         {
-            ["iss"] = Url + "/idp", ["sub"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93", ["aud"] = Url,
-            ["scope"] = "ai.develop", ["name"] = "Mikkel Lund", ["preferred_username"] = Username,
+            ["iss"] = Url + "/idp",
+            ["sub"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93",
+            ["aud"] = Url,
+            ["scope"] = "ai.develop",
+            ["name"] = "Mikkel Lund",
+            ["preferred_username"] = Username,
             ["jti"] = Interlocked.Increment(ref _tokenSerial).ToString(),
         };
         static string B64(string s) => Convert.ToBase64String(Encoding.UTF8.GetBytes(s)).TrimEnd('=').Replace('+', '-').Replace('/', '_');
@@ -87,7 +91,9 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             Interlocked.Increment(ref Refreshes);
             return Results.Json(new JsonObject
             {
-                ["access_token"] = MintAccessToken(), ["token_type"] = "Bearer", ["expires_in"] = 3600,
+                ["access_token"] = MintAccessToken(),
+                ["token_type"] = "Bearer",
+                ["expires_in"] = 3600,
                 ["refresh_token"] = "aipr_test",
             });
         });
@@ -104,18 +110,26 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
 
         api.MapGet("/me", () => Results.Json(new JsonObject
         {
-            ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93", ["issuer"] = Url + "/idp", ["name"] = "Mikkel Lund",
-            ["username"] = Username, ["kind"] = "person", ["scopes"] = new JsonArray("develop"),
+            ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93",
+            ["issuer"] = Url + "/idp",
+            ["name"] = "Mikkel Lund",
+            ["username"] = Username,
+            ["kind"] = "person",
+            ["scopes"] = new JsonArray("develop"),
             ["projects"] = new JsonArray(_projects.Values.Select(p => (JsonNode)new JsonObject
             {
-                ["id"] = p["id"]!.GetValue<string>(), ["displayName"] = p["displayName"]!.GetValue<string>(), ["membership"] = "owner",
+                ["id"] = p["id"]!.GetValue<string>(),
+                ["displayName"] = p["displayName"]!.GetValue<string>(),
+                ["membership"] = "owner",
             }).ToArray()),
         }));
         api.MapGet("/projects", () => Results.Json(new JsonObject
         {
             ["projects"] = new JsonArray(_projects.Values.Select(p => (JsonNode)new JsonObject
             {
-                ["id"] = p["id"]!.GetValue<string>(), ["displayName"] = p["displayName"]!.GetValue<string>(), ["tier"] = p["tier"]!.GetValue<string>(),
+                ["id"] = p["id"]!.GetValue<string>(),
+                ["displayName"] = p["displayName"]!.GetValue<string>(),
+                ["tier"] = p["tier"]!.GetValue<string>(),
             }).ToArray()),
         }));
         api.MapPost("/projects", async (HttpRequest req) =>
@@ -124,11 +138,14 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             var id = body["id"]!.GetValue<string>();
             var p = new JsonObject
             {
-                ["id"] = id, ["displayName"] = body["displayName"]!.GetValue<string>(), ["tier"] = body["tier"]?.GetValue<string>() ?? "experiment",
+                ["id"] = id,
+                ["displayName"] = body["displayName"]!.GetValue<string>(),
+                ["tier"] = body["tier"]?.GetValue<string>() ?? "experiment",
                 ["policy"] = new JsonObject
                 {
                     ["limits"] = new JsonObject { ["tokensPerMinute"] = 200000, ["tokensPerMonth"] = 5000000 },
-                    ["dataBoundary"] = new JsonArray("EU"), ["attestationFloor"] = "declared",
+                    ["dataBoundary"] = new JsonArray("EU"),
+                    ["attestationFloor"] = "declared",
                 },
                 ["roleMapping"] = new JsonObject(),
                 ["members"] = new JsonArray(new JsonObject { ["username"] = Username, ["membership"] = "owner" }),
@@ -161,17 +178,25 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
                 else
                     roles[name] = new JsonObject
                     {
-                        ["model"] = name + "-eu", ["geography"] = new JsonArray("SE"), ["attestation"] = "declared",
+                        ["model"] = name + "-eu",
+                        ["geography"] = new JsonArray("SE"),
+                        ["attestation"] = "declared",
                         ["protocols"] = new JsonArray("openai.chat", "openai.responses"),
                     };
             }
             var grant = new JsonObject
             {
-                ["project"] = p, ["app"] = a, ["stage"] = s,
-                ["status"] = reasons.Count > 0 ? "denied" : "active", ["approvalUrl"] = null, ["reasons"] = reasons,
+                ["project"] = p,
+                ["app"] = a,
+                ["stage"] = s,
+                ["status"] = reasons.Count > 0 ? "denied" : "active",
+                ["approvalUrl"] = null,
+                ["reasons"] = reasons,
                 ["roles"] = reasons.Count > 0 ? new JsonObject() : roles,
                 ["limits"] = new JsonObject { ["tokensPerMinute"] = 200000, ["tokensPerMonth"] = 5000000 },
-                ["credentialKinds"] = new JsonArray("key"), ["pendingRevision"] = null, ["suspended"] = false,
+                ["credentialKinds"] = new JsonArray("key"),
+                ["pendingRevision"] = null,
+                ["suspended"] = false,
                 ["inference"] = new JsonObject { ["openai"] = Url + "/openai/v1", ["anthropic"] = Url + "/anthropic" },
             };
             _grants[$"{p}/{a}/{s}"] = grant;
@@ -187,8 +212,12 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
             var now = DateTimeOffset.UtcNow;
             var cred = new JsonObject
             {
-                ["id"] = id, ["key"] = $"aip_fakeKeyNumber{n:D4}abcdWXYZ", ["holder"] = "developer", ["developer"] = Username,
-                ["state"] = "live", ["createdAt"] = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
+                ["id"] = id,
+                ["key"] = $"aip_fakeKeyNumber{n:D4}abcdWXYZ",
+                ["holder"] = "developer",
+                ["developer"] = Username,
+                ["state"] = "live",
+                ["createdAt"] = now.ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
                 ["expiresAt"] = now.AddHours(12).ToString("yyyy-MM-dd'T'HH:mm:ss'Z'"),
             };
             _creds[id] = cred;
@@ -203,10 +232,17 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
         });
         api.MapGet("/usage", (HttpRequest req) => Results.Json(new JsonObject
         {
-            ["from"] = "2026-12-01T00:00:00Z", ["to"] = "2026-12-08T10:05:00Z", ["groupBy"] = new JsonArray("app", "platformModel"),
+            ["from"] = "2026-12-01T00:00:00Z",
+            ["to"] = "2026-12-08T10:05:00Z",
+            ["groupBy"] = new JsonArray("app", "platformModel"),
             ["rows"] = new JsonArray(new JsonObject
             {
-                ["app"] = "codex", ["platformModel"] = "code-eu", ["requests"] = 3, ["inputTokens"] = 900, ["outputTokens"] = 600, ["cachedInputTokens"] = 0,
+                ["app"] = "codex",
+                ["platformModel"] = "code-eu",
+                ["requests"] = 3,
+                ["inputTokens"] = 900,
+                ["outputTokens"] = 600,
+                ["cachedInputTokens"] = 0,
             }),
             ["next"] = null,
         }));
@@ -219,7 +255,11 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
         ["platform"] = new JsonObject { ["id"] = Url, ["name"] = "Tangkraft AI", ["operator"] = "Tangkraft IT", ["instance"] = "twin" },
         ["auth"] = new JsonObject
         {
-            ["issuer"] = Url + "/idp", ["brokered"] = false, ["clientId"] = "aip-cli", ["audience"] = Url, ["resource"] = Url,
+            ["issuer"] = Url + "/idp",
+            ["brokered"] = false,
+            ["clientId"] = "aip-cli",
+            ["audience"] = Url,
+            ["resource"] = Url,
             ["scopes"] = new JsonObject { ["develop"] = "ai.develop", ["deploy"] = "ai.deploy", ["admin"] = "ai.admin" },
             ["cli"] = new JsonObject { ["name"] = "pks ai", ["login"] = $"pks ai login {Url}" },
         },
@@ -234,8 +274,12 @@ internal sealed class FakeAiPlatform : IAsyncDisposable
 
     private IResult Problem(int status, string code, string detail) => Results.Json(new JsonObject
     {
-        ["type"] = $"https://aip.example/ns/problem/{code}", ["title"] = code, ["status"] = status, ["detail"] = detail,
-        ["code"] = code, ["login"] = $"pks ai login {Url}",
+        ["type"] = $"https://aip.example/ns/problem/{code}",
+        ["title"] = code,
+        ["status"] = status,
+        ["detail"] = detail,
+        ["code"] = code,
+        ["login"] = $"pks ai login {Url}",
     }, statusCode: status, contentType: "application/problem+json");
 
     private static int FreePort()

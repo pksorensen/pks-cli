@@ -152,7 +152,9 @@ public class AiTokenCacheTests
     {
         var key = new JsonObject
         {
-            ["key"] = "aip_x", ["createdAt"] = "2026-12-08T10:00:00Z", ["expiresAt"] = "2026-12-08T22:00:00Z",
+            ["key"] = "aip_x",
+            ["createdAt"] = "2026-12-08T10:00:00Z",
+            ["expiresAt"] = "2026-12-08T22:00:00Z",
         };
         AiSession.IsReusable(key, DateTimeOffset.Parse("2026-12-08T17:59:00Z")).Should().BeTrue();
         AiSession.IsReusable(key, DateTimeOffset.Parse("2026-12-08T18:01:00Z")).Should().BeFalse();

@@ -48,9 +48,13 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
             doc["pinned"] = new JsonObject { ["issuer"] = _platform.Url + "/idp", ["audience"] = _platform.Url, ["clientId"] = "aip-cli" };
             doc["login"] = new JsonObject
             {
-                ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93", ["username"] = "mikkel.lund@tangkraft.test",
-                ["name"] = "Mikkel Lund", ["scope"] = "ai.develop", ["accessToken"] = "expired",
-                ["accessTokenExpiresAt"] = "2026-01-01T00:00:00Z", ["refreshToken"] = "aipr_test",
+                ["subject"] = "0d6f1c2e-9b3a-4e71-8c55-2a1f0b7e4d93",
+                ["username"] = "mikkel.lund@tangkraft.test",
+                ["name"] = "Mikkel Lund",
+                ["scope"] = "ai.develop",
+                ["accessToken"] = "expired",
+                ["accessTokenExpiresAt"] = "2026-01-01T00:00:00Z",
+                ["refreshToken"] = "aipr_test",
                 ["obtainedAt"] = "2026-01-01T00:00:00Z",
             };
             doc["keys"] = new JsonObject();

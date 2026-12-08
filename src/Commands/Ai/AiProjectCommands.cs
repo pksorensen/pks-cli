@@ -114,8 +114,11 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
             if (settings.Json)
                 PrintJson(new JsonObject
                 {
-                    ["project"] = project.DeepClone(), ["app"] = settings.App, ["grant"] = grant.DeepClone(),
-                    ["credential"] = null, ["created"] = created,
+                    ["project"] = project.DeepClone(),
+                    ["app"] = settings.App,
+                    ["grant"] = grant.DeepClone(),
+                    ["credential"] = null,
+                    ["created"] = created,
                 });
             else
                 PrintSummary(project, id, displayName, settings, created, grant, null, false);
