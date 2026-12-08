@@ -41,6 +41,11 @@ public sealed class AiDiscovery(HttpClient http)
         try
         {
             using var resp = await http.GetAsync(url, ct);
+            // §6.1: a redirect of discovery is never followed (the client does not auto-redirect),
+            // and any 3xx is a refusal that names where it pointed.
+            if ((int)resp.StatusCode is >= 300 and < 400)
+                throw new AiCliException(AiExit.Error,
+                    $"Refusing {canonicalPlatformId}: GET /.well-known/ai-platform redirected to '{resp.Headers.Location}'. Discovery is not followed through a redirect.");
             body = await resp.Content.ReadAsStringAsync(ct);
             if (!resp.IsSuccessStatusCode)
                 throw new AiCliException(AiExit.Error,
@@ -85,7 +90,9 @@ public sealed class AiDiscovery(HttpClient http)
         if (platformId != canonicalPlatformId)
             throw Refuse($"platform.id is '{platformId}', but the document was fetched from {canonicalPlatformId}");
 
-        var auth = doc["auth"] as JsonObject ?? throw Refuse("it has no auth member");
+        var conformance = Str(doc["conformance"]);
+        var auth = doc["auth"] as JsonObject ?? throw Refuse(
+            $"this platform is {conformance ?? "not 'platform'"} conformance (no sign-in); pks ai supports 'platform' only in this release");
         var cp = doc["controlPlane"] as JsonObject ?? throw Refuse("it has no controlPlane member");
         var inference = doc["inference"] as JsonObject;
 
@@ -93,7 +100,10 @@ public sealed class AiDiscovery(HttpClient http)
         var brokered = auth["brokered"] is JsonValue b && b.TryGetValue<bool>(out var bv) && bv;
         var clientId = Str(auth["clientId"]) ?? throw Refuse("auth.clientId is missing");
         var audience = Str(auth["audience"]) ?? throw Refuse("auth.audience is missing");
-        var resource = Str(auth["resource"]) ?? platformId;
+        // §6.3: auth.resource MUST equal platform.id; §6.4 rule 5 then always sends the fetched origin.
+        if (Str(auth["resource"]) is { } statedResource && AiPlatformUrl.Canonicalize(statedResource) != platformId)
+            throw Refuse($"auth.resource is '{statedResource}', not platform.id {platformId}");
+        var resource = platformId;
 
         var scopes = new Dictionary<string, string>(StringComparer.Ordinal);
         if (auth["scopes"] is JsonObject so)

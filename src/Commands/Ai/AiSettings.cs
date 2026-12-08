@@ -41,7 +41,8 @@ public abstract class AiCommand<TSettings>(IAnsiConsole console, IOidcDiscovery 
 
     /// <summary>One client for the command's lifetime. No short timeout: L3 is never called here,
     /// and a cold platform answers its first request slowly.</summary>
-    protected static readonly HttpClient Http = new() { Timeout = TimeSpan.FromSeconds(60) };
+    /// <para>No redirects (§6.1): discovery is refused on a 3xx, and L2/L3 never rely on one.</para>
+    protected static readonly HttpClient Http = new(new SocketsHttpHandler { AllowAutoRedirect = false }) { Timeout = TimeSpan.FromSeconds(60) };
 
     protected IAnsiConsole Console { get; } = console;
     protected IOidcDiscovery Oidc { get; } = oidc;

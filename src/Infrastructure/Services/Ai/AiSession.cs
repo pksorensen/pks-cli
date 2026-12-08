@@ -50,13 +50,11 @@ public sealed class AiSession
     {
         if (!string.IsNullOrWhiteSpace(url))
         {
-            return AiPlatformUrl.Canonicalize(url)
-                   ?? throw new AiCliException(AiExit.Usage,
-                       $"'{url}' is not a platform URL. Use the origin only, e.g. http://localhost:7300.");
+            return AiPlatformUrl.RequirePlatformId(url);
         }
 
         var current = cache.ReadCurrent();
-        if (current is null || AiPlatformUrl.Canonicalize(current) is not { } id)
+        if (current is null || AiPlatformUrl.Canonicalize(current) is not { } id || !AiPlatformUrl.IsAllowedScheme(id))
             throw new AiCliException(AiExit.NotSignedIn, "Not signed in to any AI platform.",
                 "Sign in: pks ai login <platform url>");
         return id;

@@ -228,6 +228,36 @@ public class AiDiscoveryTests
     }
 
     [Fact]
+    public void Cleartext_is_refused_off_loopback_per_the_shared_vectors()
+    {
+        foreach (var v in JsonNode.Parse(AiFixtures.Read("client-origins.json"))!.AsArray())
+        {
+            var url = v!["url"]!.GetValue<string>();
+            var allowed = v["allowed"]!.GetValue<bool>();
+            var act = () => AiPlatformUrl.RequirePlatformId(url);
+            if (allowed) act.Should().NotThrow(url);
+            else act.Should().Throw<AiCliException>(url).Which.Message.Should().Contain("http is only allowed for loopback");
+        }
+    }
+
+    [Fact]
+    public void Ten_is_not_one_and_auth_resource_must_be_the_platform()
+    {
+        var doc = Doc();
+        doc["contract"] = "ai-platform/10";
+        ((Action)(() => AiDiscovery.Parse(Platform, doc))).Should().Throw<AiCliException>();
+
+        doc = Doc();
+        doc["auth"]!["resource"] = "http://evil.test";
+        ((Action)(() => AiDiscovery.Parse(Platform, doc))).Should().Throw<AiCliException>().Which.Message.Should().Contain("auth.resource");
+
+        doc = Doc();
+        doc["conformance"] = "platform-lite";
+        doc.Remove("auth");
+        ((Action)(() => AiDiscovery.Parse(Platform, doc))).Should().Throw<AiCliException>().Which.Message.Should().Contain("platform-lite");
+    }
+
+    [Fact]
     public void A_changed_issuer_after_sign_in_is_an_error_not_a_relogin()
     {
         var cached = JsonNode.Parse(AiFixtures.Read("token-cache.sample.json"))!.AsObject();
@@ -330,7 +360,7 @@ public class AiCodexConfigTests
         toml.Should().StartWith("model_catalog_json = \"/home/<user>/.pks-cli/ai/codex/aip-home.models.json\"\n");
         toml.Should().Contain("[shell_environment_policy]\nignore_default_excludes = true\n");
         toml.Should().Contain("[model_providers.aip-home]\nname = \"Tangkraft AI · home\"\nbase_url = \"http://localhost:7300/openai/v1\"\nenv_key = \"AI_KEY_HOME\"\nwire_api = \"responses\"\n");
-        toml.Should().Contain("[profiles.aip-home]\nmodel = \"code\"\nmodel_provider = \"aip-home\"\n");
+        toml.Should().NotContain("[profiles.");
         toml.Should().NotContain("env_http_headers");
         toml.Should().NotContain("mcp_servers");
         AiCodexConfig.Apply(toml, HomeEdit()).Should().Be(toml);
@@ -342,7 +372,45 @@ public class AiCodexConfigTests
         var toml = AiCodexConfig.Apply(Existing, HomeEdit(makeDefault: false));
         toml.Should().StartWith("model = \"gpt-5-codex\"\napproval_policy = \"never\"\n");
         toml.Should().NotContain("model_provider = \"aip-home\"\nmodel = \"code\"\nsuppress");
-        toml.Should().Contain("[profiles.aip-home]");
+        toml.Should().Contain("[model_providers.aip-home]");
+    }
+
+    [Fact]
+    public void The_profile_is_its_own_file_and_a_legacy_profile_table_is_removed()
+    {
+        // Codex 0.170 refuses `codex -p aip-home` while config.toml still has [profiles.aip-home].
+        var legacy = "model = \"gpt-5-codex\"\n\n[profiles.aip-home]\nmodel = \"code\"\nmodel_provider = \"aip-home\"\n";
+        var toml = AiCodexConfig.Apply(legacy, HomeEdit(makeDefault: false));
+        toml.Should().NotContain("[profiles.");
+        var profile = AiCodexConfig.ProfileFile(HomeEdit(makeDefault: false));
+        profile.Should().Contain("model = \"code\"\nmodel_provider = \"aip-home\"\n");
+        profile.Should().Contain("model_catalog_json = \"/home/<user>/.pks-cli/ai/codex/aip-home.models.json\"\n");
+        profile.Should().NotContain("[");
+    }
+
+    [Fact]
+    public void Profile_only_does_not_touch_the_global_shell_policy()
+    {
+        var toml = AiCodexConfig.Apply(Existing, HomeEdit(makeDefault: false));
+        toml.Should().Contain("ignore_default_excludes = false");
+        toml.Should().NotContain("ignore_default_excludes = true");
+    }
+
+    [Fact]
+    public void Remove_undoes_apply_and_restores_the_saved_default()
+    {
+        var saved = AiCodexConfig.DefaultLines(Existing);
+        saved.Should().Equal("model = \"gpt-5-codex\"");
+        var applied = AiCodexConfig.Apply(Existing, HomeEdit());
+        var undone = AiCodexConfig.Remove(applied, "http://localhost:7300", saved, out var removed);
+        removed.Should().Equal("aip-home");
+        undone.Should().StartWith("model = \"gpt-5-codex\"\napproval_policy = \"never\"\n");
+        undone.Should().NotContain("aip-home");
+        undone.Should().Contain("[mcp_servers.someone-else]");
+        AiCodexConfig.Remove(undone, "http://localhost:7300", saved, out var none).Should().Be(undone);
+        none.Should().BeEmpty();
+        // Another platform's provider is left alone.
+        AiCodexConfig.Remove(applied, "http://localhost:5810", saved, out _).Should().Be(applied);
     }
 
     [Fact]
@@ -374,7 +442,7 @@ public class AiRegistrationRequestTests
     [Fact]
     public void Default_registration_matches_the_worked_example()
     {
-        var body = PKS.Commands.Ai.AiProjectCreateCommand.RegistrationRequest(["chat", "code"], "Home", "codex");
+        var body = PKS.Commands.Ai.AiProjectCreateCommand.RegistrationRequest(["chat", "code"], "Home", "codex", ["EU"]);
         var expected = JsonNode.Parse("""
             {
               "roles": [ { "name": "chat", "kind": "chat" }, { "name": "code", "kind": "chat", "protocols": ["openai.responses"] } ],
@@ -386,5 +454,12 @@ public class AiRegistrationRequestTests
             }
             """);
         JsonNode.DeepEquals(body, expected).Should().BeTrue(body.ToJsonString());
+    }
+
+    [Fact]
+    public void Without_a_boundary_the_project_policy_applies()
+    {
+        var body = PKS.Commands.Ai.AiProjectCreateCommand.RegistrationRequest(["chat"], "Home", "codex");
+        body.ContainsKey("dataBoundary").Should().BeFalse();
     }
 }

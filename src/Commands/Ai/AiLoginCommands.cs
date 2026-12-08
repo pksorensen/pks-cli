@@ -28,9 +28,7 @@ public sealed class AiLoginCommand(IAnsiConsole console, IOidcDiscovery oidc, ID
         var url = settings.PlatformUrl ?? settings.Url;
         if (string.IsNullOrWhiteSpace(url))
             throw new AiCliException(AiExit.Usage, "Which platform? Usage: pks ai login <url>");
-        var platformId = AiPlatformUrl.Canonicalize(url)
-                         ?? throw new AiCliException(AiExit.Usage,
-                             $"'{url}' is not a platform URL. Use the origin only, e.g. http://localhost:7300.");
+        var platformId = AiPlatformUrl.RequirePlatformId(url);
 
         var discovery = await new AiDiscovery(Http).FetchAsync(platformId);
         AiSession.CheckPins(Cache.Read(platformId), discovery);
@@ -152,10 +150,19 @@ public sealed class AiLogoutCommand(IAnsiConsole console, IOidcDiscovery oidc, I
     {
         var platformId = AiSession.ResolvePlatformId(settings.Url, Cache);
         var deleted = Cache.Delete(platformId);
+        // What `pks ai codex config` added for this platform goes too, and a replaced default comes back.
+        var removed = AiCodexDefaults.Undo(Cache, platformId);
         if (settings.Json)
-            PrintJson(new JsonObject { ["platformId"] = platformId, ["signedOut"] = deleted });
+            PrintJson(new JsonObject
+            {
+                ["platformId"] = platformId, ["signedOut"] = deleted,
+                ["codexProfilesRemoved"] = new JsonArray(removed.Select(r => (JsonNode)r).ToArray()),
+            });
         else
+        {
             Line(deleted ? $"Signed out of {platformId}" : $"Not signed in to {platformId}");
+            if (removed.Count > 0) Line($"Removed from Codex: {string.Join(", ", removed)}");
+        }
         return Task.FromResult(AiExit.Ok);
     }
 }

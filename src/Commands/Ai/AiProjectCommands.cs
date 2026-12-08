@@ -26,15 +26,19 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         public string? Id { get; set; }
 
         [CommandOption("--tier <TIER>")]
-        [Description("Tier to ask for (default: experiment)")]
-        public string Tier { get; set; } = "experiment";
+        [Description("Tier to ask for (default: the platform's own default tier)")]
+        public string? Tier { get; set; }
+
+        [CommandOption("--boundary <GEO>")]
+        [Description("Data boundary to request; repeat for several (default: the project's policy)")]
+        public string[] Boundary { get; set; } = [];
 
         [CommandOption("--app <APP>")]
         [Description("App to register (default: codex)")]
         public string App { get; set; } = "codex";
 
         [CommandOption("--role <ROLE>")]
-        [Description("Model role to request; repeat for several (default: chat and code)")]
+        [Description("Model role to request; repeat for several (default: chat, plus code when the platform knows it)")]
         public string[] Roles { get; set; } = [];
 
         [CommandOption("--stage <STAGE>")]
@@ -51,21 +55,41 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         foreach (var (what, value) in new[] { ("project id", id), ("app id", settings.App), ("stage", settings.Stage) })
             if (!AiSlug.IsValidId(value))
                 throw new AiCliException(AiExit.Usage, $"'{value}' is not a valid {what} (a-z, 0-9 and '-', at most 63).");
-        var roles = settings.Roles.Length > 0 ? settings.Roles.Distinct().ToArray() : ["chat", "code"];
-
         var session = await OpenSessionAsync(settings);
+        var raw = session.Discovery.Raw;
 
-        // §8.5. A 409 is reused when the caller is a member, so the command can be re-run.
-        var create = await session.CallAsync(HttpMethod.Post, "/projects",
-            new JsonObject { ["id"] = id, ["displayName"] = displayName, ["tier"] = settings.Tier },
-            accept: [409]);
-        var created = create.Code != 409;
+        // §11 SHOULD: check the stage against discovery before any write, so nothing is left behind.
+        if (raw["controlPlane"]?["stages"] is JsonObject offered && !offered.ContainsKey(settings.Stage))
+            throw new AiCliException(AiExit.Usage,
+                $"Stage '{settings.Stage}' is not offered by {session.PlatformId}. Offered: {string.Join(", ", offered.Select(kv => kv.Key))}.");
+
+        // Default roles: chat, and code only where the platform knows that role (§10 wellKnownRoles).
+        var known = (raw["models"]?["wellKnownRoles"] as JsonArray)?.Select(n => n?.ToString()).ToHashSet();
+        var roles = settings.Roles.Length > 0
+            ? settings.Roles.Distinct().ToArray()
+            : known is null || known.Contains("code") ? ["chat", "code"] : ["chat"];
+
+        // §8.5. A 409 is reused when the caller is a member, so the command can be re-run. Where
+        // projects are not self-service, or the platform says so with 403 scope_required, the
+        // project must already exist and the caller joins it by registering an app.
+        var selfService = raw["controlPlane"]?["selfServiceProjects"] is not JsonValue ss || !ss.TryGetValue<bool>(out var ssv) || ssv;
+        var created = false;
+        if (selfService)
+        {
+            var body = new JsonObject { ["id"] = id, ["displayName"] = displayName };
+            if (settings.Tier is not null) body["tier"] = settings.Tier;
+            var create = await session.CallAsync(HttpMethod.Post, "/projects", body, accept: [403, 409]);
+            created = create.Ok;
+            if (create.Code == 403 && Str((create.Body as JsonObject)?["code"]) != "scope_required")
+                throw new AiCliException(AiExit.Error, $"The platform refused to create '{id}': {Str((create.Body as JsonObject)?["detail"]) ?? "403"}");
+        }
         if (!created)
         {
             var existing = await session.GetAsync($"/projects/{Uri.EscapeDataString(id)}", accept: [403, 404]);
             if (!existing.Ok)
-                throw new AiCliException(AiExit.Error,
-                    $"The project id '{id}' is taken by a project you are not a member of. Choose another with --id.");
+                throw new AiCliException(AiExit.Error, existing.Code == 404 && !selfService
+                    ? $"Project '{id}' does not exist, and this platform does not let developers create projects. Ask a platform admin."
+                    : $"The project id '{id}' is taken by a project you are not a member of. Choose another with --id.");
         }
 
         // §8.6
@@ -78,7 +102,7 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
 
         // §8.7
         var grantResp = await session.CallAsync(HttpMethod.Put, AiSession.StagePath(id, settings.App, settings.Stage),
-            RegistrationRequest(roles, displayName, settings.App));
+            RegistrationRequest(roles, displayName, settings.App, settings.Boundary));
         var grant = grantResp.Body as JsonObject
                     ?? throw new AiCliException(AiExit.Error, "The platform answered the registration without a grant.");
 
@@ -137,7 +161,8 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
         return AiExit.Ok;
     }
 
-    public static JsonObject RegistrationRequest(IEnumerable<string> roles, string projectName, string app)
+    public static JsonObject RegistrationRequest(IEnumerable<string> roles, string projectName, string app,
+        IReadOnlyCollection<string>? boundary = null)
     {
         var list = new JsonArray();
         foreach (var r in roles)
@@ -149,21 +174,24 @@ public sealed class AiProjectCreateCommand(IAnsiConsole console, IOidcDiscovery 
             list.Add(role);
         }
 
-        return new JsonObject
+        var request = new JsonObject
         {
             ["roles"] = list,
-            ["dataBoundary"] = new JsonArray("EU"),
             ["recording"] = false,
             ["context"] = new JsonObject { ["projectName"] = projectName },
             ["source"] = new JsonObject { ["component"] = app },
             ["extensions"] = new JsonObject(),
         };
+        // Omitted by default, so the project's own policy applies (§12.1); --boundary narrows it.
+        if (boundary is { Count: > 0 })
+            request["dataBoundary"] = new JsonArray(boundary.Distinct().Select(b => (JsonNode)b).ToArray());
+        return request;
     }
 
     private static void PrintSummary(JsonObject project, string id, string displayName, Settings s, bool created,
         JsonObject grant, JsonObject? cred, bool reused)
     {
-        var tier = Str(project["tier"]) ?? s.Tier;
+        var tier = Str(project["tier"]) ?? s.Tier ?? "default";
         Row("Project", $"{id}  {Str(project["displayName"]) ?? displayName}  tier {tier}  ({(created ? "created" : "exists")})");
         Row("App", $"{s.App}  stage {s.Stage}  status {Str(grant["status"])}");
         PrintRoles(grant);

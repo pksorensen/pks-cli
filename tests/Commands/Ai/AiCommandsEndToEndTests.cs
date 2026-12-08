@@ -158,11 +158,17 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
         var envSh = Run("ai", "env");
         envSh.Out.Should().Contain("export AI_KEY='aip_fakeKeyNumber0001abcdWXYZ'\n");
 
-        // codex config
+        // codex config: profile only by default, so the person's own Codex default is left alone
+        Directory.CreateDirectory(_codexHome);
+        File.WriteAllText(Path.Combine(_codexHome, "config.toml"), "model = \"gpt-5.5\"\nmodel_provider = \"openai\"\n\n[mcp_servers.mine]\nurl = \"http://localhost:9999/mcp\"\n");
         var cc = Run("ai", "codex", "config", "--project", "home");
         cc.Code.Should().Be(0, cc.Err);
         var toml = File.ReadAllText(Path.Combine(_codexHome, "config.toml"));
-        toml.Should().Contain("[model_providers.aip-home]");
+        toml.Should().StartWith("model = \"gpt-5.5\"\nmodel_provider = \"openai\"\n");
+        toml.Should().NotContain("ignore_default_excludes");
+        cc.Out.Should().Contain("Then: codex -p aip-home");
+        toml.Should().Contain("[model_providers.aip-home]").And.NotContain("[profiles.");
+        File.ReadAllText(Path.Combine(_codexHome, "aip-home.config.toml")).Should().Contain("model_provider = \"aip-home\"");
         toml.Should().Contain($"base_url = \"{_platform.Url}/openai/v1\"");
         toml.Should().Contain("env_key = \"AI_KEY_HOME\"");
         toml.Should().Contain("name = \"Tangkraft AI · home\"");
@@ -184,8 +190,18 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
         Run("ai", "env", "--json").Code.Should().Be(0);
         _platform.Mints.Should().Be(2);
 
+        // --default replaces the person's top-level default; logout puts it back and removes ours
+        Run("ai", "codex", "config", "--project", "home", "--default").Code.Should().Be(0);
+        var asDefault = File.ReadAllText(Path.Combine(_codexHome, "config.toml"));
+        asDefault.Should().Contain("model_provider = \"aip-home\"").And.Contain("ignore_default_excludes = true");
+
         // logout
-        Run("ai", "logout").Out.Should().Contain($"Signed out of {_platform.Url}");
+        var logout = Run("ai", "logout");
+        logout.Out.Should().Contain($"Signed out of {_platform.Url}").And.Contain("Removed from Codex: aip-home");
+        var restored = File.ReadAllText(Path.Combine(_codexHome, "config.toml"));
+        restored.Should().StartWith("model = \"gpt-5.5\"\nmodel_provider = \"openai\"\n");
+        restored.Should().NotContain("aip-home").And.Contain("[mcp_servers.mine]");
+        File.Exists(Path.Combine(_codexHome, "aip-home.config.toml")).Should().BeFalse();
         Run("ai", "whoami").Code.Should().Be(AiExit.NotSignedIn);
     }
 

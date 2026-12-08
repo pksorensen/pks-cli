@@ -69,8 +69,9 @@ public static class AiCodexConfig
         while (top.Count > 0 && string.IsNullOrWhiteSpace(top[^1])) top.RemoveAt(top.Count - 1);
 
         // Codex drops every variable named *KEY* from its shell unless the default excludes are off,
-        // and the env_key below is exactly such a variable.
-        SetKey(sections, "shell_environment_policy", "ignore_default_excludes", "true");
+        // and the env_key below is exactly such a variable. That is a global setting, so it is only
+        // changed when the person asked pks to make the provider their default (--default).
+        if (e.MakeDefault) SetKey(sections, "shell_environment_policy", "ignore_default_excludes", "true");
 
         var appended = new List<string>
         {
@@ -79,12 +80,9 @@ public static class AiCodexConfig
             $"base_url = {Q(e.BaseUrl)}",
             $"env_key = {Q(e.EnvKey)}",
             "wire_api = \"responses\"",
-            "",
-            $"[profiles.{e.ProviderId}]",
-            $"model = {Q(e.Model)}",
-            $"model_provider = {Q(e.ProviderId)}",
-            $"model_catalog_json = {Q(catalog)}",
         };
+        // The profile is its own file (ProfileFile). Codex 0.170 refuses `-p <name>` while a legacy
+        // [profiles.<name>] table is in config.toml, so an old one is removed above and not rewritten.
 
         var all = new List<string>(top);
         foreach (var s in sections)
@@ -99,6 +97,88 @@ public static class AiCodexConfig
         var sb = new StringBuilder();
         foreach (var l in all) sb.Append(l).Append('\n');
         return sb.ToString();
+    }
+
+    /// <summary>
+    /// <c>{CODEX_HOME}/{provider}.config.toml</c>, the profile <c>codex -p {provider}</c> loads
+    /// (Codex 0.170 keeps each profile in its own file next to config.toml).
+    /// </summary>
+    public static string ProfileFile(Edit e) => string.Join('\n',
+    [
+        $"# Written by pks ai codex config; `pks ai logout` removes it. Use: codex -p {e.ProviderId}",
+        $"model = {Q(e.Model)}",
+        $"model_provider = {Q(e.ProviderId)}",
+        $"model_catalog_json = {Q(e.CatalogPath.Replace('\\', '/'))}",
+        $"model_reasoning_effort = {Q(e.ReasoningEffort)}",
+        "",
+    ]);
+
+    /// <summary>The top-level lines <see cref="Apply"/> replaces when it makes the provider the default.</summary>
+    public static List<string> DefaultLines(string existing) =>
+        existing.Replace("\r\n", "\n").Split('\n')
+            .TakeWhile(l => HeaderName(l) is null)
+            .Where(l => DefaultKeys.Contains(KeyName(l)))
+            .ToList();
+
+    /// <summary>
+    /// Undoes <see cref="Apply"/> for every provider whose <c>base_url</c> is on <paramref name="platformId"/>:
+    /// removes its provider and profile tables and, when one of them is the default, puts back the
+    /// top-level lines that were there before (<paramref name="savedDefaults"/>). Everything else is kept.
+    /// </summary>
+    public static string Remove(string existing, string platformId, IReadOnlyList<string>? savedDefaults, out IReadOnlyList<string> removed)
+    {
+        var lines = existing.Replace("\r\n", "\n").Split('\n').ToList();
+        if (lines.Count > 0 && lines[^1] == "") lines.RemoveAt(lines.Count - 1);
+        var top = new List<string>();
+        var sections = new List<(string Header, List<string> Body)>();
+        foreach (var line in lines)
+        {
+            var header = HeaderName(line);
+            if (header is not null) sections.Add((header, [line]));
+            else if (sections.Count == 0) top.Add(line);
+            else sections[^1].Body.Add(line);
+        }
+
+        var ours = sections
+            .Where(sec => sec.Header.StartsWith("model_providers.aip-", StringComparison.Ordinal)
+                          && sec.Body.Any(l => KeyName(l) == "base_url" && Value(l) is { } url
+                                               && (url == platformId || url.StartsWith(platformId + "/", StringComparison.Ordinal))))
+            .Select(sec => sec.Header["model_providers.".Length..])
+            .ToHashSet(StringComparer.Ordinal);
+        removed = ours.Order(StringComparer.Ordinal).ToList();
+        if (ours.Count == 0) return existing;
+
+        bool Owned(string h) => ours.Any(id =>
+            h == $"model_providers.{id}" || h.StartsWith($"model_providers.{id}.", StringComparison.Ordinal)
+            || h == $"profiles.{id}" || h.StartsWith($"profiles.{id}.", StringComparison.Ordinal));
+        sections = sections.Where(sec => !Owned(sec.Header)).ToList();
+
+        var defaultProvider = top.Where(l => KeyName(l) == "model_provider").Select(Value).FirstOrDefault();
+        if (defaultProvider is not null && ours.Contains(defaultProvider))
+        {
+            top = top.Where(l => !DefaultKeys.Contains(KeyName(l))).ToList();
+            if (savedDefaults is not null) top.InsertRange(0, savedDefaults);
+        }
+        while (top.Count > 0 && string.IsNullOrWhiteSpace(top[^1])) top.RemoveAt(top.Count - 1);
+
+        var all = new List<string>(top);
+        foreach (var sec in sections)
+        {
+            if (all.Count > 0 && !string.IsNullOrWhiteSpace(all[^1]) && !string.IsNullOrWhiteSpace(sec.Body[0])) all.Add("");
+            all.AddRange(sec.Body);
+        }
+        while (all.Count > 0 && string.IsNullOrWhiteSpace(all[^1])) all.RemoveAt(all.Count - 1);
+        var sb = new StringBuilder();
+        foreach (var l in all) sb.Append(l).Append('\n');
+        return sb.ToString();
+    }
+
+    private static string? Value(string line)
+    {
+        var eq = line.IndexOf('=');
+        if (eq < 0) return null;
+        var v = line[(eq + 1)..].Trim();
+        return v.Length >= 2 && v[0] == '"' && v[^1] == '"' ? v[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\") : v;
     }
 
     /// <summary>The catalogue entry Codex 0.170 needs; <c>slug</c> is the exact <c>model</c> string sent.</summary>

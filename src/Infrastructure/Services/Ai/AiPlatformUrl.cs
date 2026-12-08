@@ -30,6 +30,30 @@ public static class AiPlatformUrl
         return $"{uri.Scheme.ToLowerInvariant()}://{host}{port}";
     }
 
+    /// <summary>
+    /// spec §5.1: a client MUST refuse <c>http</c> for any host that is not loopback (<c>localhost</c>,
+    /// 127.0.0.0/8, ::1), or device-flow tokens and keys would travel in cleartext.
+    /// </summary>
+    public static bool IsAllowedScheme(string canonicalPlatformId)
+    {
+        if (!Uri.TryCreate(canonicalPlatformId, UriKind.Absolute, out var uri)) return false;
+        if (uri.Scheme == Uri.UriSchemeHttps) return true;
+        var host = uri.Host.Trim('[', ']');
+        if (string.Equals(host, "localhost", StringComparison.OrdinalIgnoreCase)) return true;
+        return System.Net.IPAddress.TryParse(host, out var ip) && System.Net.IPAddress.IsLoopback(ip);
+    }
+
+    /// <summary>Canonicalizes and applies the cleartext rule; exit 2 with the reason otherwise.</summary>
+    public static string RequirePlatformId(string url)
+    {
+        var id = Canonicalize(url)
+                 ?? throw new AiCliException(AiExit.Usage,
+                     $"'{url}' is not a platform URL. Use the origin only, e.g. http://localhost:7300.");
+        if (!IsAllowedScheme(id))
+            throw new AiCliException(AiExit.Usage, $"'{url}': http is only allowed for loopback; use https.");
+        return id;
+    }
+
     /// <summary>Lower-case hex of the first 8 bytes of SHA-256 of the canonical platform id.</summary>
     public static string CacheKey(string canonicalPlatformId)
     {

@@ -1,0 +1,11 @@
+[
+  { "url": "http://localhost:7300", "allowed": true },
+  { "url": "http://LOCALHOST:5810/", "allowed": true },
+  { "url": "http://127.0.0.1:7300", "allowed": true },
+  { "url": "http://127.8.9.10:7300", "allowed": true },
+  { "url": "http://[::1]:7300", "allowed": true },
+  { "url": "https://ai.tangkraft.test", "allowed": true },
+  { "url": "http://ai.tangkraft.test", "allowed": false },
+  { "url": "http://host.docker.internal:7300", "allowed": false },
+  { "url": "http://10.0.0.5:7300", "allowed": false }
+]

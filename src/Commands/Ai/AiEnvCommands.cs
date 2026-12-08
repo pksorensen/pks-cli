@@ -13,7 +13,8 @@ internal sealed record AiBinding(string Project, string App, string Stage, JsonO
 {
     public string Key => Credential["key"]!.GetValue<string>();
 
-    public static async Task<AiBinding> EnsureAsync(AiSession session, string? project, string app, string stage, string label)
+    public static async Task<AiBinding> EnsureAsync(AiSession session, string? project, string app, string stage, string label,
+        bool registerIfMissing = false)
     {
         project ??= session.Cache.Read(session.PlatformId)?["defaults"]?["project"]?.GetValue<string>()
                     ?? throw new AiCliException(AiExit.Usage,
@@ -24,8 +25,27 @@ internal sealed record AiBinding(string Project, string App, string Stage, JsonO
 
         var g = await session.GetAsync(AiSession.StagePath(project, app, stage), accept: [404]);
         if (g.Code == 404)
-            throw new AiCliException(AiExit.Error, $"{project}/{app} has no registration at stage {stage}.",
-                $"Register it: pks ai project create \"{project}\" --id {project} --app {app} --stage {stage}");
+        {
+            // The project may exist without this app, e.g. when it was started from the portal.
+            var p = await session.GetAsync($"/projects/{Uri.EscapeDataString(project)}", accept: [403, 404]);
+            var displayName = (p.Body as JsonObject)?["displayName"]?.GetValue<string>() ?? project;
+            if (!p.Ok)
+                throw new AiCliException(AiExit.Error, $"There is no project '{project}' you are a member of.",
+                    $"Create it: pks ai project create \"{displayName}\" --id {project}");
+            if (!registerIfMissing)
+                throw new AiCliException(AiExit.Error, $"{project}/{app} has no registration at stage {stage}.",
+                    $"Register it: pks ai project create \"{displayName}\" --id {project} --app {app} --stage {stage}");
+            // Join the existing project with this app: the same PUT app and PUT stage as project create.
+            var known = (session.Discovery.Raw["models"]?["wellKnownRoles"] as JsonArray)?.Select(n => n?.ToString()).ToHashSet();
+            string[] joinRoles = known is null || known.Contains("code") ? ["chat", "code"] : ["chat"];
+            await session.CallAsync(HttpMethod.Put, $"/projects/{Uri.EscapeDataString(project)}/apps/{Uri.EscapeDataString(app)}", new JsonObject
+            {
+                ["displayName"] = app.Length == 0 ? app : char.ToUpperInvariant(app[0]) + app[1..],
+                ["source"] = new JsonObject { ["component"] = app },
+            });
+            g = await session.CallAsync(HttpMethod.Put, AiSession.StagePath(project, app, stage),
+                AiProjectCreateCommand.RegistrationRequest(joinRoles, displayName, app));
+        }
         var grant = g.Body as JsonObject ?? throw new AiCliException(AiExit.Error, "The platform sent an empty grant.");
 
         var status = grant["status"]?.GetValue<string>();
@@ -108,15 +128,21 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         [Description("Model role Codex sends (default: code)")]
         public string Model { get; set; } = "code";
 
+        [CommandOption("--default")]
+        [Description("Also make the provider Codex's default model (changes your top-level Codex settings; pks ai logout puts them back)")]
+        public bool Default { get; set; }
+
         [CommandOption("--no-default")]
-        [Description("Only add the provider and profile; leave Codex's default model alone")]
+        [Description("Only add the provider and profile (the default; kept for older scripts)")]
         public bool NoDefault { get; set; }
+
+        public bool MakeDefault => Default && !NoDefault;
     }
 
     protected override async Task<int> RunAsync(Settings settings)
     {
         var session = await OpenSessionAsync(settings);
-        var b = await AiBinding.EnsureAsync(session, settings.Project, settings.App, "dev", "pks ai codex config");
+        var b = await AiBinding.EnsureAsync(session, settings.Project, settings.App, "dev", "pks ai codex config", registerIfMissing: true);
         if (!b.Roles.Contains(settings.Model))
             throw new AiCliException(AiExit.GrantNotActive,
                 $"The model role '{settings.Model}' is not granted to {b.Project}/{b.App} (granted: {string.Join(", ", b.Roles)}).",
@@ -138,7 +164,8 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         Directory.CreateDirectory(codexHome);
         var configPath = Path.Combine(codexHome, "config.toml");
         var existing = File.Exists(configPath) ? await File.ReadAllTextAsync(configPath) : "";
-        var updated = AiCodexConfig.Apply(existing, new AiCodexConfig.Edit(
+        if (settings.MakeDefault) AiCodexDefaults.SaveOnce(session.Cache, codexHome, existing);
+        var edit = new AiCodexConfig.Edit(
             providerId,
             $"{session.Discovery.Name} · {b.Project}",
             b.OpenAiBaseUrl,
@@ -146,8 +173,18 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
             settings.Model,
             "medium",
             Path.GetFullPath(catalogPath),
-            !settings.NoDefault));
+            settings.MakeDefault);
+        var updated = AiCodexConfig.Apply(existing, edit);
         var changed = updated != existing;
+        var profilePath = Path.Combine(codexHome, $"{providerId}.config.toml");
+        var profileText = AiCodexConfig.ProfileFile(edit);
+        if (!File.Exists(profilePath) || await File.ReadAllTextAsync(profilePath) != profileText)
+        {
+            var ptmp = profilePath + ".tmp";
+            await File.WriteAllTextAsync(ptmp, profileText, new System.Text.UTF8Encoding(false));
+            File.Move(ptmp, profilePath, overwrite: true);
+            changed = true;
+        }
         if (changed)
         {
             if (File.Exists(configPath)) File.Copy(configPath, configPath + ".bak", overwrite: true);
@@ -173,17 +210,79 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
                 ["configChanged"] = changed,
                 ["catalogPath"] = Path.GetFullPath(catalogPath),
                 ["envPath"] = envPath,
-                ["default"] = !settings.NoDefault,
+                ["default"] = settings.MakeDefault,
+                ["profile"] = providerId,
+                ["profilePath"] = profilePath,
             });
             return AiExit.Ok;
         }
 
-        Row("Codex", $"{providerId}  model {settings.Model}  {b.OpenAiBaseUrl}" + (settings.NoDefault ? "  (profile only)" : "  (default)"), 10);
+        Row("Codex", $"{providerId}  model {settings.Model}  {b.OpenAiBaseUrl}" + (settings.MakeDefault ? "  (default)" : "  (profile only)"), 10);
         Row("Config", configPath + (changed ? "" : "  (unchanged)"), 10);
+        Row("Profile", profilePath, 10);
         Row("Catalogue", Path.GetFullPath(catalogPath), 10);
         Row("Key", $"{envKey} in {envPath}", 10);
         Line($"Run: source {envPath}");
-        if (settings.NoDefault) Line($"Then: codex -p {providerId}");
+        Line(settings.MakeDefault ? "Then: codex" : $"Then: codex -p {providerId}");
         return AiExit.Ok;
+    }
+}
+
+/// <summary>
+/// The person's own top-level Codex settings, saved the first time <c>--default</c> replaces them,
+/// so <c>pks ai logout</c> can put them back. One file per CODEX_HOME.
+/// </summary>
+public static class AiCodexDefaults
+{
+    private static string PathFor(AiTokenCache cache, string codexHome)
+    {
+        var hash = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(
+            System.Text.Encoding.UTF8.GetBytes(Path.GetFullPath(codexHome))), 0, 8).ToLowerInvariant();
+        return Path.Combine(cache.CodexDir, $"defaults-{hash}.json");
+    }
+
+    public static void SaveOnce(AiTokenCache cache, string codexHome, string existing)
+    {
+        var path = PathFor(cache, codexHome);
+        if (File.Exists(path)) return;
+        var lines = AiCodexConfig.DefaultLines(existing);
+        // Already ours (an earlier --default whose saved file is gone): nothing of the person's to keep.
+        if (lines.Any(l => l.TrimStart().StartsWith("model_provider", StringComparison.Ordinal) && l.Contains("\"aip-", StringComparison.Ordinal))) return;
+        AiTokenCache.EnsureDir(cache.CodexDir);
+        AiTokenCache.WriteAtomic(path, new JsonObject
+        {
+            ["codexHome"] = Path.GetFullPath(codexHome),
+            ["lines"] = new JsonArray(lines.Select(l => (JsonNode)l).ToArray()),
+        });
+    }
+
+    /// <summary>Removes this platform's providers and profiles from CODEX_HOME's config.toml.</summary>
+    public static IReadOnlyList<string> Undo(AiTokenCache cache, string platformId)
+    {
+        var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } ch
+            ? ch
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
+        var configPath = Path.Combine(codexHome, "config.toml");
+        if (!File.Exists(configPath)) return [];
+        var savedPath = PathFor(cache, codexHome);
+        List<string>? saved = null;
+        if (File.Exists(savedPath) && JsonNode.Parse(File.ReadAllText(savedPath))?["lines"] is JsonArray a)
+            saved = a.Select(n => n?.ToString() ?? "").ToList();
+        var existing = File.ReadAllText(configPath);
+        var updated = AiCodexConfig.Remove(existing, platformId, saved, out var removed);
+        foreach (var id in removed)
+        {
+            var profile = Path.Combine(codexHome, $"{id}.config.toml");
+            if (File.Exists(profile)) File.Delete(profile);
+        }
+        if (updated != existing)
+        {
+            File.Copy(configPath, configPath + ".bak", overwrite: true);
+            var tmp = configPath + ".tmp";
+            File.WriteAllText(tmp, updated, new System.Text.UTF8Encoding(false));
+            File.Move(tmp, configPath, overwrite: true);
+            if (!updated.Contains("model_provider = \"aip-", StringComparison.Ordinal) && File.Exists(savedPath)) File.Delete(savedPath);
+        }
+        return removed;
     }
 }

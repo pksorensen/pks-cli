@@ -21,8 +21,3 @@ name = "Tangkraft AI · home"
 base_url = "http://localhost:7300/openai/v1"
 env_key = "AI_KEY_HOME"
 wire_api = "responses"
-
-[profiles.aip-home]
-model = "code"
-model_provider = "aip-home"
-model_catalog_json = "/home/<user>/.pks-cli/ai/codex/aip-home.models.json"
