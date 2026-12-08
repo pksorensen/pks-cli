@@ -248,7 +248,8 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         if (mcp is { } shown)
         {
             Row("MCP", $"{shown.Name}  {shown.Url}" + (mcpApps ? "  (apps)" : "  (no answer yet; apps not enabled)"), 10);
-            Row("Picker #1", b.Project, 10);
+            // Contract text (P§6.1): "Picker #1  <p>", two spaces.
+            Line($"Picker #1  {b.Project}");
         }
         Line($"Run: source {envPath}");
         Line(settings.MakeDefault ? "Then: codex" : $"Then: codex -p {providerId}");

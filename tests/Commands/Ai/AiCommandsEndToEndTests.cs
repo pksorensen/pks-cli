@@ -303,7 +303,7 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
 
         var home = Run("ai", "codex", "config", "--project", "home", "--default");
         home.Code.Should().Be(0, home.Err);
-        home.Out.Should().Contain("Picker #1 home");
+        home.Out.Should().Contain("Picker #1  home\n");
         var toml = File.ReadAllText(configPath);
         toml.Should().Contain("[features]\nenable_mcp_apps = true\n");
         toml.Should().Contain($"[mcp_servers.home]\nurl = \"{_platform.Url}/x/agentics/mcp\"\nenv_http_headers = {{ \"api-key\" = \"AI_KEY_HOME\" }}\n");

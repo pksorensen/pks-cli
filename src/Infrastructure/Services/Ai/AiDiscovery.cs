@@ -66,7 +66,8 @@ public sealed record AiDiscoveryDocument(
     {
         get
         {
-            if (!HasExtension("mcp") || Agentics?["mcp"] is not JsonObject m) return null;
+            if (!HasExtension("mcp")) return null;
+            var m = Agentics?["mcp"] as JsonObject ?? new JsonObject();
             var url = m["url"] is JsonValue u && u.TryGetValue<string>(out var us) ? us : ExtensionUrl("mcp");
             if (url is null || !AiPlatformUrl.IsSameOrigin(url, PlatformId)) return null;
             var name = m["serverName"] is JsonValue n && n.TryGetValue<string>(out var ns) && AiSlug.IsValidId(ns) ? ns : "home";
