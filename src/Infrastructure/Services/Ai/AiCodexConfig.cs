@@ -306,6 +306,44 @@ public static class AiCodexConfig
         return false;
     }
 
+    /// <summary>
+    /// Sets a top-level key (<paramref name="valueLiteral"/> is already TOML), first in the file and
+    /// before any table: a bare key written after a table header would belong to that table.
+    /// </summary>
+    public static string SetTopLevel(string existing, string key, string valueLiteral)
+    {
+        var lines = existing.Replace("\r\n", "\n").Split('\n').ToList();
+        var firstTable = lines.FindIndex(l => HeaderName(l) is not null);
+        if (firstTable < 0) firstTable = lines.Count;
+        for (var i = firstTable - 1; i >= 0; i--)
+            if (KeyName(lines[i]) == key) { lines.RemoveAt(i); firstTable--; }
+        lines.Insert(0, $"{key} = {valueLiteral}");
+        return string.Join('\n', lines);
+    }
+
+    /// <summary>
+    /// Adds <c>[projects."folder"] trust_level = "trusted"</c> unless a table for that folder is
+    /// already there, however it is quoted: Codex writes trust entries itself, and a second table
+    /// for the same path is a TOML parse error, which keeps the app from opening at all.
+    /// </summary>
+    public static string EnsureTrusted(string existing, string folder)
+    {
+        static string Norm(string p) => p.Replace('\\', '/').TrimEnd('/');
+        var want = Norm(folder);
+        foreach (var line in existing.Replace("\r\n", "\n").Split('\n'))
+        {
+            var t = line.Trim();
+            if (!t.StartsWith("[projects.", StringComparison.Ordinal) || !t.EndsWith(']')) continue;
+            var raw = t["[projects.".Length..^1].Trim();
+            var path = raw.Length >= 2 && raw[0] == '\'' && raw[^1] == '\'' ? raw[1..^1]
+                : raw.Length >= 2 && raw[0] == '"' && raw[^1] == '"' ? raw[1..^1].Replace("\\\"", "\"").Replace("\\\\", "\\")
+                : raw;
+            if (string.Equals(Norm(path), want, StringComparison.OrdinalIgnoreCase)) return existing;
+        }
+        var text = existing.Replace("\r\n", "\n").TrimEnd('\n');
+        return (text.Length > 0 ? text + "\n\n" : "") + $"[projects.{Q(folder)}]\ntrust_level = \"trusted\"\n";
+    }
+
     /// <summary>"[a.b]" or "[[a.b]]" → "a.b"; anything else → null.</summary>
     private static string? HeaderName(string line)
     {

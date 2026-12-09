@@ -1548,6 +1548,10 @@ app.Configure(config =>
                 .WithDescription("Write the Codex provider, profile and model catalogue for a project")
                 .WithExample(["ai", "codex", "config", "--project", "home"])
                 .WithExample(["ai", "codex", "config", "--project", "home", "--default"]);
+            codex.AddCommand<PKS.Commands.Ai.AiCodexOpenCommand>("open")
+                .WithDescription("Open Codex Desktop for a project in a home and folder of its own")
+                .WithExample(["ai", "codex", "open", "--project", "home"])
+                .WithExample(["ai", "codex", "open", "--project", "home", "--fresh", "--plan"]);
         });
     });
 

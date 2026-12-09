@@ -93,7 +93,11 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
                     p.AddCommand<AiProjectShowCommand>("show");
                 });
                 ai.AddCommand<AiEnvCommand>("env");
-                ai.AddBranch("codex", c => c.AddCommand<AiCodexConfigCommand>("config"));
+                ai.AddBranch("codex", c =>
+                {
+                    c.AddCommand<AiCodexConfigCommand>("config");
+                    c.AddCommand<AiCodexOpenCommand>("open");
+                });
             });
         });
 
@@ -346,6 +350,36 @@ public sealed class AiCommandsEndToEndTests : IAsyncLifetime
         File.Delete(Path.Combine(_codexHome, "config.toml"));
         Run("ai", "codex", "config", "--project", "home", "--default", "--no-mcp").Code.Should().Be(0);
         File.ReadAllText(Path.Combine(_codexHome, "config.toml")).Should().NotContain("mcp_servers");
+    }
+
+    [Fact]
+    public void Codex_open_writes_its_own_home_and_leaves_the_persons_codex_alone()
+    {
+        Run("ai", "project", "create", "Home").Code.Should().Be(0);
+        var work = Path.Combine(Path.GetDirectoryName(_home)!, "work", "home-1");
+
+        var plan = Run("ai", "codex", "open", "--project", "home", "--folder", work, "--plan", "--json");
+        plan.Code.Should().Be(0, plan.Err);
+        Directory.Exists(work).Should().BeFalse("--plan does nothing");
+        var planned = JsonNode.Parse(plan.Out)!;
+        planned["codexHome"]!.GetValue<string>().Should().Be(Path.Combine(_home, "codex-homes", "home"));
+
+        var r = Run("ai", "codex", "open", "--project", "home", "--folder", work, "--json");
+        r.Code.Should().Be(0, r.Err);
+        var o = JsonNode.Parse(r.Out)!;
+        o["launched"]!.GetValue<bool>().Should().Be(OperatingSystem.IsWindows());
+        Directory.Exists(work).Should().BeTrue();
+        var toml = File.ReadAllText(Path.Combine(_home, "codex-homes", "home", "config.toml"));
+        toml.Should().StartWith("approval_policy = \"never\"\nsandbox_mode = \"danger-full-access\"\n");
+        toml.Should().Contain("model_provider = \"aip-home\"").And.Contain("[model_providers.aip-home]")
+            .And.Contain("trust_level = \"trusted\"");
+        File.Exists(Path.Combine(_codexHome, "config.toml")).Should().BeFalse("the person's CODEX_HOME is not touched");
+
+        // A second open in the same home: one trust table, home keys once.
+        Run("ai", "codex", "open", "--project", "home", "--folder", work).Code.Should().Be(0);
+        var again = File.ReadAllText(Path.Combine(_home, "codex-homes", "home", "config.toml"));
+        again.Split("[projects.").Length.Should().Be(2);
+        again.Split("approval_policy").Length.Should().Be(2);
     }
 
     [Fact]
