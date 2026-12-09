@@ -156,69 +156,12 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
                 $"The model role '{settings.Model}' is not granted to {b.Project}/{b.App} (granted: {string.Join(", ", b.Roles)}).",
                 $"Ask for it: pks ai project create \"{b.Project}\" --id {b.Project} --app {b.App} --role chat --role {settings.Model}");
 
-        var providerId = $"aip-{b.Project}";
-        var envKey = AiEnvironment.CodexKeyVar(b.Project);
-
-        // 2. catalogue
-        AiTokenCache.EnsureDir(session.Cache.Home);
-        AiTokenCache.EnsureDir(session.Cache.CodexDir);
-        var catalogPath = Path.Combine(session.Cache.CodexDir, $"{providerId}.models.json");
-        // Every granted role, the chosen one first (P§6.1).
-        var catalogRoles = new List<string> { settings.Model };
-        catalogRoles.AddRange(b.Roles.Where(r => r != settings.Model));
-        AiTokenCache.WriteAtomic(catalogPath, AiCodexConfig.Catalogue(catalogRoles, b.OpenAiBaseUrl));
-
-        // 2b. MCP: only with --default (the key bound to the server is the default project's), only
-        // when discovery lists it, and the MCP Apps flag only when the server answers initialize.
-        var mcp = settings.MakeDefault && !settings.NoMcp ? session.Discovery.Mcp : null;
-        var mcpApps = mcp is { } m && await AiMcpProbe.InitializeAsync(Http, m.Url, b.Key);
-
-        // 3. config.toml in place, .bak first, untouched when nothing changes
         var codexHome = Environment.GetEnvironmentVariable("CODEX_HOME") is { Length: > 0 } ch
             ? ch
             : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".codex");
-        Directory.CreateDirectory(codexHome);
-        var configPath = Path.Combine(codexHome, "config.toml");
-        var existing = File.Exists(configPath) ? await File.ReadAllTextAsync(configPath) : "";
-        if (settings.MakeDefault) AiCodexDefaults.SaveOnce(session.Cache, codexHome, existing);
-        if (mcp is { } rec)
-            AiCodexDefaults.RecordMcp(session.Cache, codexHome, rec.Name,
-                mcpApps && !AiCodexConfig.HasKey(existing, "features", "enable_mcp_apps"));
-        var edit = new AiCodexConfig.Edit(
-            providerId,
-            $"{session.Discovery.Name} · {b.Project}",
-            b.OpenAiBaseUrl,
-            envKey,
-            settings.Model,
-            "medium",
-            Path.GetFullPath(catalogPath),
-            settings.MakeDefault,
-            mcp?.Name,
-            mcp?.Url,
-            mcpApps);
-        var updated = AiCodexConfig.Apply(existing, edit);
-        var changed = updated != existing;
-        var profilePath = Path.Combine(codexHome, $"{providerId}.config.toml");
-        var profileText = AiCodexConfig.ProfileFile(edit);
-        if (!File.Exists(profilePath) || await File.ReadAllTextAsync(profilePath) != profileText)
-        {
-            var ptmp = profilePath + ".tmp";
-            await File.WriteAllTextAsync(ptmp, profileText, new System.Text.UTF8Encoding(false));
-            File.Move(ptmp, profilePath, overwrite: true);
-            changed = true;
-        }
-        if (changed)
-        {
-            if (File.Exists(configPath)) File.Copy(configPath, configPath + ".bak", overwrite: true);
-            var tmp = configPath + ".tmp";
-            await File.WriteAllTextAsync(tmp, updated, new System.Text.UTF8Encoding(false));
-            File.Move(tmp, configPath, overwrite: true);
-        }
-
-        // 4. env.sh (0600), the key replaced in place
-        var envPath = session.Cache.EnvShPath;
-        var envText = AiCodexConfig.UpsertExport(File.Exists(envPath) ? await File.ReadAllTextAsync(envPath) : null, envKey, b.Key);
-        AiTokenCache.WriteTextAtomic(envPath, envText);
+        var w = await AiCodexWriter.WriteAsync(session, Http, b, settings.Model, settings.MakeDefault, settings.NoMcp, codexHome);
+        var (providerId, envKey, configPath, changed, catalogPath, envPath, profilePath, mcp, mcpApps) =
+            (w.ProviderId, w.EnvKey, w.ConfigPath, w.Changed, w.CatalogPath, w.EnvPath, w.ProfilePath, w.Mcp, w.McpApps);
 
         if (settings.Json)
         {
@@ -230,7 +173,7 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
                 ["envKey"] = envKey,
                 ["configPath"] = configPath,
                 ["configChanged"] = changed,
-                ["catalogPath"] = Path.GetFullPath(catalogPath),
+                ["catalogPath"] = catalogPath,
                 ["envPath"] = envPath,
                 ["default"] = settings.MakeDefault,
                 ["profile"] = providerId,
@@ -243,7 +186,7 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         Row("Codex", $"{providerId}  model {settings.Model}  {b.OpenAiBaseUrl}" + (settings.MakeDefault ? "  (default)" : "  (profile only)"), 10);
         Row("Config", configPath + (changed ? "" : "  (unchanged)"), 10);
         Row("Profile", profilePath, 10);
-        Row("Catalogue", Path.GetFullPath(catalogPath), 10);
+        Row("Catalogue", catalogPath, 10);
         Row("Key", $"{envKey} in {envPath}", 10);
         if (mcp is { } shown)
         {
