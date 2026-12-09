@@ -163,6 +163,13 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
         var (providerId, envKey, configPath, changed, catalogPath, envPath, profilePath, mcp, mcpApps) =
             (w.ProviderId, w.EnvKey, w.ConfigPath, w.Changed, w.CatalogPath, w.EnvPath, w.ProfilePath, w.Mcp, w.McpApps);
 
+        // Windows: Codex Desktop (the ChatGPT app) never reads env.sh, and a process started from the
+        // Start menu only sees variables stored for the user. So the key is stored there too, the way
+        // the platform's own PowerShell setup does it (never setx, which puts the value in the process
+        // table). The app reads it when it starts, so a running one has to be restarted.
+        var userEnv = OperatingSystem.IsWindows();
+        if (userEnv) Environment.SetEnvironmentVariable(envKey, b.Key, EnvironmentVariableTarget.User);
+
         if (settings.Json)
         {
             PrintJson(new JsonObject
@@ -175,6 +182,7 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
                 ["configChanged"] = changed,
                 ["catalogPath"] = catalogPath,
                 ["envPath"] = envPath,
+                ["userEnv"] = userEnv,
                 ["default"] = settings.MakeDefault,
                 ["profile"] = providerId,
                 ["profilePath"] = profilePath,
@@ -193,6 +201,13 @@ public sealed class AiCodexConfigCommand(IAnsiConsole console, IOidcDiscovery oi
             Row("MCP", $"{shown.Name}  {shown.Url}" + (mcpApps ? "  (apps)" : "  (no answer yet; apps not enabled)"), 10);
             // Contract text (P§6.1): "Picker #1  <p>", two spaces.
             Line($"Picker #1  {b.Project}");
+        }
+        if (userEnv)
+        {
+            Row("Windows", $"{envKey} stored as your user variable", 10);
+            Line("Then: quit ChatGPT completely (also from the tray), start it again and open a folder,");
+            Line($"      or: pks ai codex open --project {b.Project}   (its own window and folder)");
+            return AiExit.Ok;
         }
         Line($"Run: source {envPath}");
         Line(settings.MakeDefault ? "Then: codex" : $"Then: codex -p {providerId}");
