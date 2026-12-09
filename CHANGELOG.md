@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.26.0](https://github.com/pksorensen/pks-cli/compare/v7.25.0...v7.26.0) (2026-12-09)
+
+
+### Features
+
+* **ai:** on Windows, codex config also stores the key as a user variable, so the ChatGPT app finds it after a restart ([7122aaa](https://github.com/pksorensen/pks-cli/commit/7122aaa73ddbf6e46014f97ca1f04da565efc702))
+* **ai:** pks ai codex open, Codex Desktop for one project in a home and folder of its own ([086ed28](https://github.com/pksorensen/pks-cli/commit/086ed28bd7b7611b4acc0097e7f8603c18a28fd0))
+
 ## [7.25.0](https://github.com/pksorensen/pks-cli/compare/v7.24.1...v7.25.0) (2026-12-08)
 
 
