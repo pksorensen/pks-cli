@@ -119,10 +119,30 @@ public class GitCredentialServer : IAsyncDisposable
         return colon < 0 ? null : Uri.UnescapeDataString(uri.UserInfo[(colon + 1)..]);
     }
 
-    /// <summary>Forgets a finished job's repository token.</summary>
+    /// <summary>
+    /// Jobs whose line is bound to a hosted repository (agentics.dk's <c>boundRepo</c>). Such a job
+    /// is isolated from code by contract: it gets its own repository's token and nothing else.
+    /// </summary>
+    private readonly ConcurrentDictionary<string, byte> _boundJobs = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Marks a job as bound to a hosted repository. From here until <see cref="ForgetJob"/> the
+    /// server never answers that job with a GitHub identity, and — because a request without a
+    /// valid job token cannot be told apart from that job — never answers an unauthenticated
+    /// GitHub request either. Every container exports its own job token, so other jobs on the
+    /// runner are unaffected.
+    /// </summary>
+    public void RegisterBoundJob(string jobId)
+    {
+        if (!string.IsNullOrWhiteSpace(jobId)) _boundJobs[jobId] = 0;
+    }
+
+    /// <summary>Forgets a finished job's repository token and its binding.</summary>
     public void ForgetJob(string jobId)
     {
-        if (!string.IsNullOrEmpty(jobId)) _jobRepositories.TryRemove(jobId, out _);
+        if (string.IsNullOrEmpty(jobId)) return;
+        _jobRepositories.TryRemove(jobId, out _);
+        _boundJobs.TryRemove(jobId, out _);
     }
 
     internal static bool IsGitHubHost(string? host) =>
@@ -168,6 +188,22 @@ public class GitCredentialServer : IAsyncDisposable
             return Results.Problem(
                 $"No credential for {host}/{requested}. A job only gets a token for its own repository on {host}, never a GitHub token.",
                 statusCode: (int)HttpStatusCode.NotFound);
+        }
+
+        if (claims != null && _boundJobs.ContainsKey(claims.JobId))
+        {
+            _onLog?.Invoke($"Credential refused (403) for {host}: job {claims.JobId} is bound to a hosted repository");
+            return Results.Problem(
+                "This job's line is bound to a hosted repository; the runner does not hand it a GitHub identity.",
+                statusCode: (int)HttpStatusCode.Forbidden);
+        }
+
+        if (claims == null && !_boundJobs.IsEmpty)
+        {
+            _onLog?.Invoke($"Credential refused (403) for {host}: no valid job token while a job bound to a hosted repository is running");
+            return Results.Problem(
+                "A job bound to a hosted repository is running on this runner, so a GitHub request without a valid job token is refused: it could be that job asking.",
+                statusCode: (int)HttpStatusCode.Forbidden);
         }
 
         if (own != null)

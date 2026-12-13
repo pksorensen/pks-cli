@@ -1941,6 +1941,11 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // GitCloneUrl embeds a token straight into the URL -- so App mode has to be honoured here
         // too. Without this the initial clone would run as the operator while every later fetch
         // inside the container ran as the App.
+        // A job bound to a hosted repository must never see a GitHub identity: register the
+        // binding before anything can ask the socket, and resolve no token for its clone URL.
+        // ForgetCredentials is set first so a failure below still drops the binding.
+        ctx.ForgetCredentials = () => credentialServer.ForgetJob(job.Id);
+        if (IsBoundJob(job)) credentialServer.RegisterBoundJob(job.Id);
         var jobGitToken = await ResolveJobGitTokenAsync(job, credentialServer, ct);
         // Minted for every job, in both modes: the credential socket is only one of eight routes
         // behind it, and the other seven have been rejecting agentics jobs outright because no
@@ -1956,7 +1961,6 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             job.Id,
             job.AgentDef?.CommitBackRepository?.Url ?? job.AgentDef?.Repository,
             job.AgentDef?.CommitBackRepository?.Token ?? job.AgentDef?.ProjectRepoToken);
-        ctx.ForgetCredentials = () => credentialServer.ForgetJob(job.Id);
 
         // `gh` does not use git's credential helper, so the socket above does nothing for it. Left
         // alone it authenticates from whatever happens to be in the container, which is why PRs
@@ -7655,6 +7659,10 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     /// </summary>
     private async Task<SecretValue> ResolveJobGitTokenAsync(RunnerJob job, GitCredentialServer credentialServer, CancellationToken ct)
     {
+        // Bound to a hosted repository: its URL carries that repository's own token, and the
+        // operator's (or an App's) GitHub token would only widen what the job can reach.
+        if (IsBoundJob(job)) return SecretValue.None;
+
         var repository = job.AgentDef?.Repository;
 
         if (_githubAppTokens != null && IsGitHubRepository(repository))
@@ -7677,6 +7685,14 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         var storedToken = await _githubAuth.GetStoredTokenAsync();
         return storedToken?.AccessToken ?? SecretValue.None;
     }
+
+    /// <summary>
+    /// True when agentics.dk marked the job's line as bound to a hosted repository
+    /// (<c>agentDefinition.boundRepo</c>). Only the presence matters: the names are informational.
+    /// </summary>
+    private static bool IsBoundJob(RunnerJob job) =>
+        !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.RepoId) ||
+        !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.Name);
 
     /// <summary>True for "owner/name" and for any https URL on github.com.</summary>
     private static bool IsGitHubRepository(string? repository)
@@ -7918,6 +7934,11 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         public string? StageGitUrl { get; set; }
         public string? StageGitToken { get; set; }
         public CommitBackRepositoryDefinition? CommitBackRepository { get; set; }
+        /// <summary>
+        /// Set when the line is bound to a hosted repository. The runner then withholds every
+        /// GitHub credential from the job (see <see cref="GitCredentialServer.RegisterBoundJob"/>).
+        /// </summary>
+        public BoundRepoDefinition? BoundRepo { get; set; }
         /// <summary>Legacy token field used by jobs from an older server.</summary>
         public string? ProjectRepoToken { get; set; }
         public Dictionary<string, string>? DevcontainerFiles { get; set; }
@@ -8028,6 +8049,12 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         public int? MaxSteps { get; set; }
         /// <summary>mcp_task: max_tokens per model call (default 2000).</summary>
         public int? MaxTokens { get; set; }
+    }
+
+    internal class BoundRepoDefinition
+    {
+        public string? Name { get; set; }
+        public string? RepoId { get; set; }
     }
 
     internal class CommitBackRepositoryDefinition

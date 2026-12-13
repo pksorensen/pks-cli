@@ -172,4 +172,80 @@ public class GitCredentialSelfHostedRepoTests : TestBase
         }
         finally { await server.DisposeAsync(); }
     }
+    /// <summary>
+    /// A line bound to a hosted repository (agentics.dk's boundRepo) is isolated from code. Before
+    /// 2026-12-13 the runner did not read the field, so in operator mode such a job could still be
+    /// answered with the operator's GitHub token.
+    /// </summary>
+    [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Speed", "Medium")]
+    public async Task A_bound_job_never_gets_a_GitHub_identity_even_without_a_registered_repository_token()
+    {
+        var (server, tokens) = Build();
+        server.RegisterBoundJob("job-1");
+        await server.StartAsync();
+        try
+        {
+            var r = await AskAsync(server, "host=github.com&repo=pksorensen/agentic-live-www.git", JobToken(tokens, "job-1"));
+            r.Status.Should().Be(HttpStatusCode.Forbidden);
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Theory]
+    [Trait("Category", "Integration")]
+    [Trait("Speed", "Medium")]
+    [InlineData(null)]
+    [InlineData("not-a-valid-job-token")]
+    public async Task While_a_bound_job_runs_an_unauthenticated_GitHub_request_is_refused(string? bearer)
+    {
+        var (server, _) = Build();
+        server.RegisterBoundJob("job-1");
+        await server.StartAsync();
+        try
+        {
+            var r = await AskAsync(server, "host=github.com&repo=pksorensen/agentic-live-www.git", bearer);
+            r.Status.Should().Be(HttpStatusCode.Forbidden);
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Speed", "Medium")]
+    public async Task A_bound_job_still_gets_its_own_hosted_repository_and_others_keep_GitHub()
+    {
+        var (server, tokens) = Build();
+        server.RegisterBoundJob("job-1");
+        server.RegisterJobRepositoryCredential("job-1", RepoUrl, "repo-token-1");
+        await server.StartAsync();
+        try
+        {
+            var own = await AskAsync(server, "host=git.agentics.dk&repo=havnen-kajak-aps/hjemmeside.git", JobToken(tokens, "job-1"));
+            own.Password.Should().Be("repo-token-1");
+
+            var other = tokens.CreateToken("pksorensen", "commuteconnects", "main", "", "", "job-9");
+            var gh = await AskAsync(server, "host=github.com&repo=pksorensen/commuteconnects.git", other);
+            gh.Password.Should().Be("ghu_operator");
+        }
+        finally { await server.DisposeAsync(); }
+    }
+
+    [Fact]
+    [Trait("Category", "Integration")]
+    [Trait("Speed", "Medium")]
+    public async Task Forgetting_the_bound_job_reopens_unauthenticated_requests()
+    {
+        var (server, _) = Build();
+        server.RegisterBoundJob("job-1");
+        server.ForgetJob("job-1");
+        await server.StartAsync();
+        try
+        {
+            var r = await AskAsync(server, "host=github.com&repo=pksorensen/commuteconnects.git", null);
+            r.Password.Should().Be("ghu_operator");
+        }
+        finally { await server.DisposeAsync(); }
+    }
 }
