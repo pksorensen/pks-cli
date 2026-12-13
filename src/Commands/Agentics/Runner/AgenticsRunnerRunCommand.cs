@@ -345,6 +345,14 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             if (_reaper is not null)
             {
                 await PKS.Commands.Runner.RunnerStartupSweep.RunAsync(_reaper, _console);
+
+                // Then keep sweeping while the runner is up. Job containers are not removed when the
+                // job ends — a task can be resumed — but one a day old with nothing running in it is
+                // taken on the next hourly pass. Runs until the process exits.
+                PKS.Commands.Runner.RunnerPeriodicSweep.Start(
+                    _reaper,
+                    message => _console.MarkupLine($"[grey]{message.EscapeMarkup()}[/]"),
+                    CancellationToken.None);
             }
 
             // ── OTEL startup diagnostics ──────────────────────────────────────────────

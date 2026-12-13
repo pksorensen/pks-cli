@@ -42,5 +42,13 @@ public sealed class GitHubRunnerCleanupCommand : RunnerCleanupCommandBase<GitHub
         [Description("Also remove dangling devcontainer-* workspace volumes. These can hold unpushed work.")]
         [CommandOption("--include-workspaces")]
         public bool IncludeWorkspaces { get; set; }
+
+        [Description("Also remove runner containers older than this many hours, including running ones that docker top shows are idle. The startup sweep uses 24.")]
+        [CommandOption("--stale-after")]
+        public double? StaleAfterHours { get; set; }
+
+        [Description("Also remove dangling devcontainer-* workspace volumes older than this many hours, without taking the whole family. The startup sweep uses 168 (7 days).")]
+        [CommandOption("--workspace-stale-after")]
+        public double? WorkspaceStaleAfterHours { get; set; }
     }
 }

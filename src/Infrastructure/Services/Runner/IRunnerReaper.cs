@@ -23,4 +23,14 @@ public interface IRunnerReaper
     /// a volume it cannot remove must not stop the runner from coming up.
     /// </summary>
     Task<ReapResult> ReapAsync(ReapOptions options, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Executes a plan that has already been resolved — and, usually, shown to somebody.
+    ///
+    /// <para>The startup sweep asks for approval against a rendered plan, so it must remove that
+    /// plan and not a fresh one: a container that is under the age gate while the prompt is on
+    /// screen can cross it before the answer comes, and would then be removed without ever having
+    /// been on the list the user said yes to.</para>
+    /// </summary>
+    Task<ReapResult> ReapAsync(ReapPlan plan, CancellationToken cancellationToken = default);
 }

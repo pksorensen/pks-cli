@@ -305,6 +305,11 @@ public class RunnerStartCommand : RunnerCommand<RunnerStartCommand.Settings>
                 cts.Cancel();
             };
 
+            // Repeat the startup sweep while the daemon runs: a runner that works is never restarted,
+            // so a startup-only sweep is one that never runs. Each job gets a fresh named container;
+            // this is what removes them once they are a day old and idle.
+            PKS.Commands.Runner.RunnerPeriodicSweep.Start(_reaper, message => AddEvent(message), cts.Token);
+
             await Console.Live(BuildStatusTable(_daemonService.GetStatus(), recentEvents, eventsLock))
                 .AutoClear(true)
                 .StartAsync(async ctx =>

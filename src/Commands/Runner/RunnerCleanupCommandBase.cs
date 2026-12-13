@@ -16,6 +16,15 @@ public interface IRunnerCleanupSettings
     bool All { get; }
     bool IncludeTranscripts { get; }
     bool IncludeWorkspaces { get; }
+
+    /// <summary>Hours past which a runner container counts as abandoned; null leaves the age gate
+    /// off, which is the right default for a command a human runs by hand.</summary>
+    double? StaleAfterHours { get; }
+
+    /// <summary>Hours past which a dangling workspace volume may be taken without
+    /// <c>--include-workspaces</c>; null leaves that family untouchable. Exists so the startup
+    /// sweep's plan can be dry-run exactly, gate and all.</summary>
+    double? WorkspaceStaleAfterHours { get; }
 }
 
 /// <summary>
@@ -47,9 +56,9 @@ public abstract class RunnerCleanupCommandBase<TSettings> : AsyncCommand<TSettin
             return 0;
         }
 
-        RenderPlan(plan);
+        RunnerPlanRenderer.Render(_console, plan);
 
-        var volumeCount = plan.AttachedVolumes.Count + plan.OrphanVolumes.Count;
+        var volumeCount = plan.AllVolumes.Count();
 
         if (settings.DryRun)
         {
@@ -84,6 +93,12 @@ public abstract class RunnerCleanupCommandBase<TSettings> : AsyncCommand<TSettin
     /// are persistent on purpose — named runners and devcontainers spawned outside a runner — but
     /// deliberately does <b>not</b> imply <c>--include-transcripts</c> or <c>--include-workspaces</c>:
     /// those two destroy data rather than reclaim cache, so each has to be said out loud.
+    ///
+    /// <para><c>--stale-after</c> is off unless given. The age gate belongs to the startup sweep,
+    /// which puts the plan up for approval on its own; when a human types <c>runner cleanup</c> the
+    /// flags already say what to take, and silently adding age to that would surprise them. Passing it
+    /// here is how the startup sweep's plan gets dry-run by hand:
+    /// <c>pks github runner cleanup --dry-run --stale-after 24</c>.</para>
     /// </summary>
     internal static ReapOptions BuildOptions(IRunnerCleanupSettings settings) => new()
     {
@@ -92,38 +107,9 @@ public abstract class RunnerCleanupCommandBase<TSettings> : AsyncCommand<TSettin
         IncludeUnattributed = settings.All,
         IncludeTranscripts = settings.IncludeTranscripts,
         IncludeWorkspaces = settings.IncludeWorkspaces,
+        StaleAfter = settings.StaleAfterHours is > 0 ? TimeSpan.FromHours(settings.StaleAfterHours.Value) : null,
+        WorkspaceStaleAfter = settings.WorkspaceStaleAfterHours is > 0
+            ? TimeSpan.FromHours(settings.WorkspaceStaleAfterHours.Value)
+            : null,
     };
-
-    private void RenderPlan(ReapPlan plan)
-    {
-        if (plan.Containers.Count > 0)
-        {
-            var table = new Table()
-                .Title("[bold]Containers[/]")
-                .AddColumn("ID")
-                .AddColumn("Name")
-                .AddColumn("Kind");
-
-            foreach (var container in plan.Containers)
-            {
-                table.AddRow(
-                    container.Id[..Math.Min(12, container.Id.Length)],
-                    container.Name.EscapeMarkup(),
-                    container.Kind.ToString());
-            }
-
-            _console.Write(table);
-        }
-
-        if (plan.AttachedVolumes.Count > 0)
-        {
-            _console.MarkupLine($"[grey]Volumes owned by those containers: {plan.AttachedVolumes.Count}[/]");
-        }
-
-        if (plan.OrphanVolumes.Count > 0)
-        {
-            // The population with no container left to point at it — the one that reached 319 GB.
-            _console.MarkupLine($"[yellow]Orphaned volumes (no container references them): {plan.OrphanVolumes.Count}[/]");
-        }
-    }
 }

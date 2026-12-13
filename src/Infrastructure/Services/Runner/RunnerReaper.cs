@@ -17,10 +17,12 @@ public class RunnerReaper : IRunnerReaper
     /// <inheritdoc/>
     public async Task<ReapPlan> PlanAsync(ReapOptions options, CancellationToken cancellationToken = default)
     {
+        var now = DateTimeOffset.UtcNow;
         var containers = await DiscoverContainersAsync(cancellationToken);
+        containers = await ProbeIdleAsync(containers, options, now, cancellationToken);
 
         var reapable = containers
-            .Where(c => RunnerReaperParsing.ShouldReap(c, options))
+            .Where(c => RunnerReaperParsing.ShouldReap(c, options, now))
             .ToList();
 
         var attached = new List<string>();
@@ -43,11 +45,19 @@ public class RunnerReaper : IRunnerReaper
             .Where(v => !attached.Contains(v, StringComparer.Ordinal))
             .ToList();
 
+        // Third pass: the workspace family, which nothing collected until an age gate was given for
+        // it. Dangling only, and only past the gate — see ReapOptions.WorkspaceStaleAfter.
+        var staleWorkspaces = await SelectStaleWorkspacesAsync(dangling, options, now, cancellationToken);
+
         return new ReapPlan
         {
             Containers = reapable,
             AttachedVolumes = attached,
             OrphanVolumes = orphans,
+            StaleWorkspaceVolumes = staleWorkspaces
+                .Where(v => !attached.Contains(v, StringComparer.Ordinal) &&
+                            !orphans.Contains(v, StringComparer.Ordinal))
+                .ToList(),
         };
     }
 
@@ -56,7 +66,18 @@ public class RunnerReaper : IRunnerReaper
     {
         var plan = await PlanAsync(options, cancellationToken);
 
-        if (options.DryRun || plan.IsEmpty)
+        if (options.DryRun)
+        {
+            return new ReapResult();
+        }
+
+        return await ReapAsync(plan, cancellationToken);
+    }
+
+    /// <inheritdoc/>
+    public async Task<ReapResult> ReapAsync(ReapPlan plan, CancellationToken cancellationToken = default)
+    {
+        if (plan.IsEmpty)
         {
             return new ReapResult();
         }
@@ -69,11 +90,30 @@ public class RunnerReaper : IRunnerReaper
         // this ordering is what makes the volume pass able to succeed at all.
         foreach (var container in plan.Containers)
         {
+            // A running container was judged idle when the plan was made, which can be many minutes
+            // ago — or a prompt's worth. Ask again right before removing it: a job that started in
+            // between keeps its container, and the next pass reconsiders it.
+            if (container.IsRunning)
+            {
+                var top = await RunAsync(RunnerReaperParsing.TopArguments(container.Id), cancellationToken);
+                if (top.ExitCode != 0 || !RunnerReaperParsing.IsIdleProcessListing(top.StandardOutput))
+                {
+                    _logger.LogInformation("Container {Name} is no longer idle; leaving it", container.Name);
+                    continue;
+                }
+            }
+
             var result = await RunAsync($"rm -f -v {container.Id}", cancellationToken);
             if (result.ExitCode == 0)
             {
                 containersRemoved++;
                 _logger.LogInformation("Reaped container {Name} ({Id})", container.Name, Short(container.Id));
+            }
+            else if (result.StandardError.Contains("No such container", StringComparison.OrdinalIgnoreCase))
+            {
+                // Another runner's sweep got there first: every runner on a host sweeps the same
+                // containers, so this is the expected outcome of a race, not a failure.
+                _logger.LogDebug("Container {Name} already removed", container.Name);
             }
             else
             {
@@ -82,7 +122,7 @@ public class RunnerReaper : IRunnerReaper
             }
         }
 
-        foreach (var volume in plan.AttachedVolumes.Concat(plan.OrphanVolumes))
+        foreach (var volume in plan.AllVolumes)
         {
             if (await RemoveVolumeAsync(volume, failures, cancellationToken))
             {
@@ -141,12 +181,223 @@ public class RunnerReaper : IRunnerReaper
                 inspect.StandardError.Trim());
         }
 
-        return SplitLines(inspect.StandardOutput)
+        var parsed = SplitLines(inspect.StandardOutput)
             .Select(RunnerReaperParsing.ParseInspectLine)
             .Where(c => c is not null)
             .Select(c => c!)
             .ToList();
+
+        // A template that fails for a whole class of containers looks exactly like a clean host, and
+        // that is how the `{{.Id}}` spelling stayed hidden for weeks while 382 GB accumulated. Say so
+        // out loud when ps found containers that inspect then could not describe.
+        if (parsed.Count < ids.Count)
+        {
+            _logger.LogWarning(
+                "docker inspect described {Parsed} of {Found} discovered container(s); the rest are invisible to cleanup: {Error}",
+                parsed.Count, ids.Count, inspect.StandardError.Trim());
+        }
+
+        return parsed;
     }
+
+    /// <summary>
+    /// Fills in <see cref="RunnerContainerInfo.IsIdle"/> for the containers whose fate depends on it:
+    /// running runner containers that are already past <see cref="ReapOptions.StaleAfter"/>. Every
+    /// other container keeps <c>IsIdle = null</c> and is never reaped on that basis, so a host with
+    /// 153 containers pays for a handful of <c>docker top</c> calls, not 153.
+    ///
+    /// <para>A probe that fails leaves the container busy. The reaper is about to remove a container
+    /// it cannot see inside; "I could not tell" has to mean "leave it alone".</para>
+    /// </summary>
+    private async Task<List<RunnerContainerInfo>> ProbeIdleAsync(
+        List<RunnerContainerInfo> containers,
+        ReapOptions options,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var result = new List<RunnerContainerInfo>(containers.Count);
+
+        foreach (var container in containers)
+        {
+            if (!RunnerReaperParsing.NeedsIdleProbe(container, options, now))
+            {
+                result.Add(container);
+                continue;
+            }
+
+            var top = await RunAsync(RunnerReaperParsing.TopArguments(container.Id), cancellationToken);
+            var idle = top.ExitCode == 0 && RunnerReaperParsing.IsIdleProcessListing(top.StandardOutput);
+
+            if (top.ExitCode != 0)
+            {
+                _logger.LogDebug("docker top failed for {Id}, treating as busy: {Error}",
+                    Short(container.Id), top.StandardError.Trim());
+            }
+            else
+            {
+                _logger.LogInformation(
+                    "Stale running container {Name} ({Id}), age {Age}: {State}",
+                    container.Name, Short(container.Id),
+                    container.AgeAt(now), idle ? "idle, will be reaped" : "busy, left alone");
+            }
+
+            result.Add(container with { IsIdle = idle });
+        }
+
+        return result;
+    }
+
+    /// <summary>
+    /// Ages the dangling workspace volumes. One <c>docker volume inspect</c> for the whole batch, and
+    /// nothing at all when the gate is off — which is every <c>runner cleanup</c> the user types by
+    /// hand.
+    ///
+    /// <para>A failed inspect yields an empty list rather than an unaged one: this is the family that
+    /// can hold unpushed work, so not knowing an age has to mean not removing anything.</para>
+    /// </summary>
+    private async Task<IReadOnlyList<string>> SelectStaleWorkspacesAsync(
+        IReadOnlyList<string> dangling,
+        ReapOptions options,
+        DateTimeOffset now,
+        CancellationToken cancellationToken)
+    {
+        var candidates = RunnerReaperParsing.SelectStaleWorkspaceCandidates(dangling, options);
+        if (candidates.Count == 0 || options.WorkspaceStaleAfter is not { } gate)
+        {
+            return Array.Empty<string>();
+        }
+
+        var inspect = await RunAsync(RunnerReaperParsing.VolumeInspectArguments(candidates), cancellationToken);
+
+        // Same tolerance as the container inspect: a volume removed between the listing and here
+        // makes the call non-zero while the surviving lines are still on stdout.
+        if (inspect.ExitCode != 0)
+        {
+            _logger.LogDebug("docker volume inspect reported errors (continuing with partial output): {Error}",
+                inspect.StandardError.Trim());
+        }
+
+        var stale = RunnerReaperParsing.SelectStaleWorkspaces(
+            SplitLines(inspect.StandardOutput), gate, now);
+
+        // Age makes a volume a candidate; only a clean bill from the work probe makes it reapable.
+        // A volume with uncommitted or unpushed work stays for a human to clean up by hand.
+        var released = new List<string>(stale.Count);
+        var kept = ReadProbeCache(options.WorkspaceProbeCachePath, now);
+        var keptBefore = kept.Count;
+        foreach (var volume in stale)
+        {
+            if (kept.ContainsKey(volume))
+            {
+                continue;
+            }
+
+            ProcessResult probe;
+            using (var deadline = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken))
+            {
+                // Backstop for a docker CLI that hangs outside the container's own timeout: the
+                // sweep moves on and the volume is kept.
+                deadline.CancelAfter(RunnerReaperParsing.WorkProbeTimeout + TimeSpan.FromSeconds(60));
+                try
+                {
+                    probe = await RunAsync(RunnerReaperParsing.WorkspaceWorkProbeArguments(volume), deadline.Token);
+                }
+                catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+                {
+                    probe = new ProcessResult(124, string.Empty, "work probe timed out");
+                }
+            }
+            if (RunnerReaperParsing.HasUnsavedWork(probe.ExitCode, probe.StandardOutput))
+            {
+                _logger.LogInformation(
+                    "Keeping stale workspace volume {Volume}: it holds work, or the probe could not tell ({Answer})",
+                    volume, FirstLine(probe.ExitCode == 0 ? probe.StandardOutput : probe.StandardError));
+
+                // Only a definite answer is remembered. A probe that could not tell — a failed
+                // pull, a timeout — is asked again next pass rather than pinned for a week.
+                if (probe.ExitCode == 0)
+                {
+                    kept[volume] = now;
+                }
+                continue;
+            }
+
+            released.Add(volume);
+        }
+
+        if (kept.Count != keptBefore)
+        {
+            WriteProbeCache(options.WorkspaceProbeCachePath, kept);
+        }
+
+        if (released.Count > 0)
+        {
+            _logger.LogInformation(
+                "{Released} of {Candidates} dangling workspace volume(s) are older than {Gate}, clean, and will be reaped",
+                released.Count, candidates.Count, gate);
+        }
+
+        return released;
+    }
+
+    /// <summary>How long a "keep" verdict is trusted before the volume is probed again.</summary>
+    internal static readonly TimeSpan ProbeCacheTtl = TimeSpan.FromDays(7);
+
+    /// <summary>
+    /// Reads the shared verdict cache, dropping entries past <see cref="ProbeCacheTtl"/>. Anything
+    /// unreadable is an empty cache: the cost of a bad file is re-probing, never a removal.
+    /// </summary>
+    private Dictionary<string, DateTimeOffset> ReadProbeCache(string? path, DateTimeOffset now)
+    {
+        var result = new Dictionary<string, DateTimeOffset>(StringComparer.Ordinal);
+        if (string.IsNullOrEmpty(path) || !File.Exists(path))
+        {
+            return result;
+        }
+
+        try
+        {
+            var entries = System.Text.Json.JsonSerializer.Deserialize<Dictionary<string, DateTimeOffset>>(
+                File.ReadAllText(path));
+            foreach (var (volume, probedAt) in entries ?? new())
+            {
+                if (now - probedAt < ProbeCacheTtl)
+                {
+                    result[volume] = probedAt;
+                }
+            }
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("Ignoring unreadable workspace probe cache {Path}: {Error}", path, ex.Message);
+        }
+
+        return result;
+    }
+
+    private void WriteProbeCache(string? path, Dictionary<string, DateTimeOffset> entries)
+    {
+        if (string.IsNullOrEmpty(path))
+        {
+            return;
+        }
+
+        try
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+            var temp = $"{path}.{Environment.ProcessId}.tmp";
+            File.WriteAllText(temp, System.Text.Json.JsonSerializer.Serialize(entries));
+            File.Move(temp, path, overwrite: true);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogDebug("Could not write workspace probe cache {Path}: {Error}", path, ex.Message);
+        }
+    }
+
+    private static string FirstLine(string? text) =>
+        (text ?? string.Empty).Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .FirstOrDefault() ?? "no output";
 
     private async Task<List<string>> ListDanglingVolumesAsync(CancellationToken cancellationToken)
     {
