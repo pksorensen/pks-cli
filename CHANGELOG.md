@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.27.0](https://github.com/pksorensen/pks-cli/compare/v7.26.0...v7.27.0) (2026-12-13)
+
+
+### Features
+
+* **runner:** periodic cleanup of stale job containers while the runner is up ([0ed97aa](https://github.com/pksorensen/pks-cli/commit/0ed97aa7b06a671f11729741b8394e9f319aedaf))
+
+
+### Bug Fixes
+
+* **runner:** bound jobs on a sponsor runner use the sponsor's Claude volume ([9d384ce](https://github.com/pksorensen/pks-cli/commit/9d384ce6637a13f4ab8a16f9fd86789052ad488b))
+* **runner:** withhold every GitHub credential from a job bound to a hosted repository ([da3adf9](https://github.com/pksorensen/pks-cli/commit/da3adf9c48a67a0a2bf10e0bb5e90aaa39f5fe76))
+
 ## [7.26.0](https://github.com/pksorensen/pks-cli/compare/v7.25.0...v7.26.0) (2026-12-09)
 
 
