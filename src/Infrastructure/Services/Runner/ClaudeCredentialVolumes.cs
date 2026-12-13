@@ -38,17 +38,20 @@ public static class ClaudeCredentialVolumes
 
     /// <summary>
     /// <see cref="ResolveVolumeName"/> for a registration that may belong to a sponsor's host
-    /// runner. With a <paramref name="sponsor"/>, every scope but "task" maps to the sponsor's
-    /// runner-wide volume <c>pks-claude-{sponsor}</c>: the sponsor signs Claude in once, and each
-    /// new customer owner it provisions runs on that login instead of on an empty volume.
+    /// runner. With a <paramref name="sponsor"/>, every scope — "task" included — maps to the
+    /// sponsor's runner-wide volume <c>pks-claude-{sponsor}</c>: the sponsor signs Claude in once,
+    /// and each customer it serves runs on that login instead of on an empty volume.
+    ///
+    /// "task" is included on purpose, for now: bound assembly lines always ask for task scope, and
+    /// a per-task volume on a sponsor runner has no login, so an unattended job parks on /login
+    /// and dies at the idle timeout. The price is that the sponsor's customers share one Claude
+    /// config directory (sessions, memory). Temporary — a volume per customer, with only the
+    /// sponsor's credential shared, replaces this.
     /// </summary>
     public static string ResolveVolumeName(string owner, string project, string? sponsor, string? taskId, string? scope)
     {
         if (string.IsNullOrWhiteSpace(sponsor)) return ResolveVolumeName(owner, project, taskId, scope);
-        var isTask = string.Equals(scope, "task", StringComparison.OrdinalIgnoreCase) && !string.IsNullOrEmpty(taskId);
-        return isTask
-            ? ResolveVolumeName(owner, project, taskId, "task")
-            : ResolveVolumeName(sponsor, project, taskId, "runner");
+        return ResolveVolumeName(sponsor, project, taskId, "runner");
     }
 
     /// <summary>
