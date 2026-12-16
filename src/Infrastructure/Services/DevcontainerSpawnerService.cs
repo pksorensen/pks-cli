@@ -88,6 +88,14 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             result.CompletedStep = DevcontainerSpawnStep.DevcontainerCliCheck;
 
             var cliInstalled = await IsDevcontainerCliInstalledAsync();
+            for (var attempt = 2; !cliInstalled && attempt <= 3; attempt++)
+            {
+                // A false "not installed" fails the whole job, and the CLI does not
+                // disappear between two checks a few seconds apart.
+                _logger.LogWarning("devcontainer CLI check failed; retrying ({Attempt}/3)", attempt);
+                await Task.Delay(TimeSpan.FromSeconds(2 * attempt));
+                cliInstalled = await IsDevcontainerCliInstalledAsync();
+            }
             if (!cliInstalled)
             {
                 result.Success = false;
@@ -609,7 +617,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             }
             catch (Exception ex1)
             {
-                _logger.LogDebug(ex1, "Direct devcontainer CLI check failed, trying shell execution");
+                _logger.LogWarning("devcontainer --version failed: {Error}", ex1.Message);
             }
 
             // Approach 2: Shell execution (Windows PowerShell/CMD)
@@ -660,7 +668,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             }
             catch (Exception ex3)
             {
-                _logger.LogDebug(ex3, "PATH check for devcontainer CLI failed");
+                _logger.LogWarning("which devcontainer failed: {Error}", ex3.Message);
             }
 
             _logger.LogDebug("devcontainer CLI not found");
@@ -4093,6 +4101,18 @@ internal static class ProcessExtensions
         using var timeoutCts = new CancellationTokenSource(timeout);
         using var registration = timeoutCts.Token.Register(() => tcs.TrySetResult(false));
 
-        return await tcs.Task;
+        var exited = await tcs.Task;
+        if (exited)
+        {
+            // `Exited` fires when the process ends, not when its redirected output
+            // has been read. A caller that reads stdout through BeginOutputReadLine
+            // could see an empty string from a command that printed fine — under
+            // load `devcontainer --version` and `which devcontainer` both came back
+            // empty and a sponsor job failed with "devcontainer CLI is not
+            // installed" (16/12-2026). The BCL overload waits for EOF on both
+            // streams; the process has already exited, so this returns promptly.
+            await process.WaitForExitAsync();
+        }
+        return exited;
     }
 }
