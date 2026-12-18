@@ -49,6 +49,15 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.27.1](https://github.com/pksorensen/pks-cli/compare/v7.27.0...v7.27.1) (2026-12-18)
+
+
+### Bug Fixes
+
+* **coolify-deploy:** survive throttled or non-JSON polls instead of dying in jq ([9274ecd](https://github.com/pksorensen/pks-cli/commit/9274ecdaa7ea56ef7c9dcb332c0a21cabaa626a0))
+* **runner:** cache the broker's Coolify lookup and fail loudly when it is throttled ([4f07efd](https://github.com/pksorensen/pks-cli/commit/4f07efd7f670dabe5d001b34945b8c5be2c7a562))
+* **runner:** wait for redirected output before reading it; retry the devcontainer CLI check ([09fddb7](https://github.com/pksorensen/pks-cli/commit/09fddb78daddfbb2e80a476670295a48a6f224c7))
+
 ## [7.27.0](https://github.com/pksorensen/pks-cli/compare/v7.26.0...v7.27.0) (2026-12-13)
 
 
