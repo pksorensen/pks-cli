@@ -111,23 +111,48 @@ runs:
           fi
           echo "app_query=$APP_QUERY" >> "$GITHUB_OUTPUT"
 
-          # Fetch app info from proxy
-          HTTP_RESPONSE=$(curl -s -w "\n%{http_code}" --unix-socket "$SOCKET" \
-            -H "Authorization: Bearer $PKS_TOKEN" \
-            "http://localhost/coolify/token?environment=${ENV}${APP_QUERY}")
-          HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -1)
-          APP_INFO=$(echo "$HTTP_RESPONSE" | head -n -1)
+          # Fetch app info from proxy. A 503 is the broker saying its Coolify lookup failed (usually
+          # arvo's API throttle, 200 requests/minute per token) and that asking again can work; a 429
+          # is the throttle itself. Both are retried a few times, honouring retry_after_seconds.
+          TOKEN_ATTEMPT=0
+          while :; do
+            TOKEN_ATTEMPT=$((TOKEN_ATTEMPT + 1))
+            HTTP_RESPONSE=$(curl -s -w "\n%{http_code}" --unix-socket "$SOCKET" \
+              -H "Authorization: Bearer $PKS_TOKEN" \
+              "http://localhost/coolify/token?environment=${ENV}${APP_QUERY}" || true)
+            HTTP_CODE=$(echo "$HTTP_RESPONSE" | tail -1)
+            APP_INFO=$(echo "$HTTP_RESPONSE" | head -n -1)
+            case "$HTTP_CODE" in ''|*[!0-9]*) HTTP_CODE=0 ;; esac
+
+            RETRYABLE=$(printf '%s' "$APP_INFO" | jq -r '.retryable // false' 2>/dev/null || echo false)
+            if { [ "$HTTP_CODE" -eq 503 ] || [ "$HTTP_CODE" -eq 429 ]; } && [ "$RETRYABLE" = "true" ] && [ $TOKEN_ATTEMPT -lt 4 ]; then
+              WAIT=$(printf '%s' "$APP_INFO" | jq -r '.retry_after_seconds // 30' 2>/dev/null || echo 30)
+              case "$WAIT" in ''|*[!0-9]*) WAIT=30 ;; esac
+              [ "$WAIT" -gt 60 ] && WAIT=60
+              [ "$WAIT" -lt 5 ] && WAIT=5
+              DETAIL=$(printf '%s' "$APP_INFO" | jq -r '.detail // .error // empty' 2>/dev/null || true)
+              echo "::warning::Coolify lookup not ready (HTTP $HTTP_CODE${DETAIL:+: $DETAIL}) — retry $TOKEN_ATTEMPT/3 in ${WAIT}s"
+              sleep "$WAIT"
+              continue
+            fi
+            break
+          done
 
           if [ "$HTTP_CODE" -ne 200 ]; then
-            echo "::error::Proxy returned HTTP $HTTP_CODE for environment '$ENV'${APP_SELECTOR:+, app '$APP_SELECTOR'}"
+            DETAIL=$(printf '%s' "$APP_INFO" | jq -r '.detail // empty' 2>/dev/null || true)
+            if [ -n "$DETAIL" ]; then
+              echo "::error::Proxy returned HTTP $HTTP_CODE for environment '$ENV'${APP_SELECTOR:+, app '$APP_SELECTOR'}: $DETAIL"
+            else
+              echo "::error::Proxy returned HTTP $HTTP_CODE for environment '$ENV'${APP_SELECTOR:+, app '$APP_SELECTOR'}"
+            fi
             echo "Response: $APP_INFO"
             # Show available environments if the proxy returned them
-            echo "$APP_INFO" | jq -r '.available[]? | "  Available: \(.name) (env=\(.environment), uuid=\(.uuid))"' 2>/dev/null
+            printf '%s' "$APP_INFO" | jq -r '.available[]? | "  Available: \(.name) (env=\(.environment), uuid=\(.uuid))"' 2>/dev/null || true
             # A 409 means several applications answered equally well — usually the same app on two
             # Coolify instances after a migration. Name them, so the fix is readable from the log
             # rather than requiring someone to go read coolify.json on the runner host.
-            echo "$APP_INFO" | jq -r '.candidates[]? | "  Candidate: \(.name) (env=\(.environment), uuid=\(.uuid), instance=\(.instance), role=\(.role))"' 2>/dev/null
-            echo "$APP_INFO" | jq -r '.hint? // empty | "  " + .' 2>/dev/null
+            printf '%s' "$APP_INFO" | jq -r '.candidates[]? | "  Candidate: \(.name) (env=\(.environment), uuid=\(.uuid), instance=\(.instance), role=\(.role))"' 2>/dev/null || true
+            printf '%s' "$APP_INFO" | jq -r '.hint? // empty | "  " + .' 2>/dev/null || true
             exit 1
           fi
 
@@ -269,8 +294,10 @@ runs:
           exit 1
         fi
 
-        deployment_uuid=$(echo "$body" | jq -r '.deployments[0].deployment_uuid // .deployment_uuid // empty')
-        resource_uuid=$(echo "$body" | jq -r '.deployments[0].resource_uuid // empty')
+        # `|| true`: under the runner's `bash -e -o pipefail` a body jq cannot parse would otherwise
+        # end the step with a bare "parse error" instead of the warning below.
+        deployment_uuid=$(printf '%s' "$body" | jq -r '.deployments[0].deployment_uuid // .deployment_uuid // empty' 2>/dev/null || true)
+        resource_uuid=$(printf '%s' "$body" | jq -r '.deployments[0].resource_uuid // empty' 2>/dev/null || true)
         if [ -z "$deployment_uuid" ]; then
           echo "::warning::No deployment_uuid in response, skipping status polling"
           echo "has_uuid=false" >> "$GITHUB_OUTPUT"
@@ -305,9 +332,13 @@ runs:
           AUTH_HEADER="Authorization: Bearer ${{ steps.config.outputs.token }}"
         fi
 
-        # Helper function for API calls
-        # Sets API_HTTP_CODE to the HTTP status code after each call.
+        # Helper for API calls. Sets API_BODY and API_HTTP_CODE in THIS shell — call it as
+        # `api_get PATH; x="$API_BODY"`, never as `x=$(api_get PATH)`: a command substitution is a
+        # subshell, so API_HTTP_CODE set inside it never reached the caller, and the HTTP-error
+        # check below was dead code. That is how an HTML body (pks-agent-linkedin 0.0.72, build
+        # poll 8) went straight into jq and ended the step with "parse error".
         API_HTTP_CODE=""
+        API_BODY=""
         api_get() {
           local path="$1"
           local response
@@ -315,13 +346,26 @@ runs:
             local sep="?"
             [[ "$path" == *"?"* ]] && sep="&"
             response=$(curl -s -w "\n%{http_code}" --unix-socket "$SOCKET" -H "$AUTH_HEADER" \
-              "http://localhost${path}${sep}environment=${ENVIRONMENT}${APP_QUERY}" 2>/dev/null)
+              "http://localhost${path}${sep}environment=${ENVIRONMENT}${APP_QUERY}" 2>/dev/null || true)
           else
-            response=$(curl -s -w "\n%{http_code}" -H "$AUTH_HEADER" "${COOLIFY_BASE}${path}" 2>/dev/null)
+            response=$(curl -s -w "\n%{http_code}" -H "$AUTH_HEADER" -H "Accept: application/json" \
+              "${COOLIFY_BASE}${path}" 2>/dev/null || true)
           fi
-          API_HTTP_CODE=$(echo "$response" | tail -1)
-          echo "$response" | head -n -1
+          API_HTTP_CODE=$(printf '%s\n' "$response" | tail -1)
+          case "$API_HTTP_CODE" in ''|*[!0-9]*) API_HTTP_CODE=0 ;; esac
+          API_BODY=$(printf '%s\n' "$response" | head -n -1)
         }
+
+        # jq that cannot kill the step: prints the result, or the fallback when the body is not JSON.
+        jq_or() {
+          local body="$1" filter="$2" fallback="$3" out
+          if out=$(printf '%s' "$body" | jq -r "$filter" 2>/dev/null); then
+            printf '%s' "$out"
+          else
+            printf '%s' "$fallback"
+          fi
+        }
+        is_json() { printf '%s' "$1" | jq -e . >/dev/null 2>&1; }
 
         # Phase 1: Wait for build to finish
         echo "=== Phase 1: Waiting for build to complete (timeout: ${BUILD_TIMEOUT}s) ==="
@@ -335,37 +379,51 @@ runs:
           ATTEMPT=$((ATTEMPT + 1))
           echo "Build poll $ATTEMPT/$MAX_ATTEMPTS..."
 
-          status_response=$(api_get "/coolify/deployments/${DEPLOY_UUID}")
           POLL_ERROR=false
+          POLL_WAIT=15
 
           if [ "$MODE" = "direct" ]; then
             # Direct mode: try list endpoint first, then single deployment
-            status_response=$(api_get "/api/v1/deployments?appId=${APP_UUID}&limit=10")
-            our_deploy=$(echo "$status_response" | jq -r --arg uuid "$DEPLOY_UUID" '
+            api_get "/api/v1/deployments?appId=${APP_UUID}&limit=10"
+            status_response="$API_BODY"
+            our_deploy=$(printf '%s' "$status_response" | jq -r --arg uuid "$DEPLOY_UUID" '
               if type == "array" then map(select(.deployment_uuid == $uuid)) | .[0] // empty
               elif .deployment_uuid == $uuid then .
-              else empty end')
-            status=$(echo "$our_deploy" | jq -r '.status // "not_found"')
+              else empty end' 2>/dev/null || true)
+            status=$(jq_or "$our_deploy" '.status // "not_found"' "not_found")
 
             if [ "$status" = "not_found" ] || [ -z "$our_deploy" ] || [ "$our_deploy" = "null" ]; then
-              direct_response=$(api_get "/api/v1/deployments/${DEPLOY_UUID}")
-              status=$(echo "$direct_response" | jq -r '.status // "unknown"')
+              api_get "/api/v1/deployments/${DEPLOY_UUID}"
+              status=$(jq_or "$API_BODY" '.status // "unknown"' "unknown")
             fi
           else
-            # Proxy mode: detect errors before extracting status
+            api_get "/coolify/deployments/${DEPLOY_UUID}"
+            status_response="$API_BODY"
+
+            # Proxy mode: detect errors before extracting status. Every one of these is transient
+            # until MAX_CONSECUTIVE_ERRORS in a row: a throttled poll says nothing about the build.
             if [ -z "$status_response" ]; then
               echo "::warning::Empty response from proxy (socket unreachable?)"
               POLL_ERROR=true
-            elif [ -n "$API_HTTP_CODE" ] && [ "$API_HTTP_CODE" -ge 400 ] 2>/dev/null; then
-              error_msg=$(echo "$status_response" | jq -r '.error // empty' 2>/dev/null)
+            elif ! is_json "$status_response"; then
+              echo "::warning::Non-JSON response from proxy (HTTP $API_HTTP_CODE): $(printf '%s' "$status_response" | head -c 160)"
+              POLL_ERROR=true
+            elif [ "$API_HTTP_CODE" -ge 400 ]; then
+              error_msg=$(jq_or "$status_response" '.detail // .error // .message // empty' "")
               echo "::warning::Proxy error HTTP $API_HTTP_CODE${error_msg:+: $error_msg}"
               POLL_ERROR=true
+              ra=$(jq_or "$status_response" '.retry_after_seconds // empty' "")
+              case "$ra" in ''|*[!0-9]*) ;; *) [ "$ra" -gt "$POLL_WAIT" ] && POLL_WAIT=$(( ra > 60 ? 60 : ra )) ;; esac
             fi
 
-            status=$(echo "$status_response" | jq -r '.status // "unknown"')
-            if [ "$status" = "unknown" ]; then
-              echo "::warning::Deployment status unknown — raw response:"
-              echo "$status_response" | jq . 2>/dev/null || echo "$status_response"
+            if [ "$POLL_ERROR" = "true" ]; then
+              status="unknown"
+            else
+              status=$(jq_or "$status_response" '.status // "unknown"' "unknown")
+              if [ "$status" = "unknown" ]; then
+                echo "::warning::Deployment status unknown — raw response:"
+                printf '%s\n' "$status_response" | jq . 2>/dev/null || printf '%s\n' "$status_response"
+              fi
             fi
           fi
 
@@ -395,7 +453,7 @@ runs:
             *) echo "Status: $status, polling..." ;;
           esac
 
-          sleep 15
+          sleep "$POLL_WAIT"
         done
 
         if [ -z "$BUILD_RESULT" ]; then
@@ -408,12 +466,17 @@ runs:
           echo "::error::Deployment ended with status: $BUILD_RESULT"
 
           # Fetch deployment logs for debugging
-          DEPLOY_DETAIL=$(api_get "/coolify/deployments/${DEPLOY_UUID}")
+          if [ "$MODE" = "proxy" ]; then
+            api_get "/coolify/deployments/${DEPLOY_UUID}"
+          else
+            api_get "/api/v1/deployments/${DEPLOY_UUID}"
+          fi
+          DEPLOY_DETAIL="$API_BODY"
           if ! echo "$DEPLOY_DETAIL" | jq -e . > /dev/null 2>&1; then
             echo "=== Deployment Logs ==="
             echo "$DEPLOY_DETAIL"
             echo "=== End Deployment Logs ==="
-          elif [ "$(echo "$DEPLOY_DETAIL" | jq -r '.logs | type // "null"')" = "array" ]; then
+          elif [ "$(jq_or "$DEPLOY_DETAIL" '.logs | type // "null"' "null")" = "array" ]; then
             LOGS=$(echo "$DEPLOY_DETAIL" | jq -c '.logs')
             VISIBLE_COUNT=$(echo "$LOGS" | jq '[.[] | select(.hidden == false)] | length')
             HIDDEN_COUNT=$(echo "$LOGS" | jq '[.[] | select(.hidden == true)] | length')
@@ -474,11 +537,18 @@ runs:
           echo "Health poll $ATTEMPT/$MAX_HEALTH..."
 
           if [ "$MODE" = "proxy" ]; then
-            app_response=$(api_get "/coolify/applications/${APP_UUID}")
+            api_get "/coolify/applications/${APP_UUID}"
           else
-            app_response=$(api_get "/api/v1/applications/${APP_UUID}")
+            api_get "/api/v1/applications/${APP_UUID}"
           fi
-          app_status=$(echo "$app_response" | jq -r '.status // "unknown"')
+          app_response="$API_BODY"
+          if [ "$API_HTTP_CODE" -ge 400 ] || ! is_json "$app_response"; then
+            # Throttled or otherwise unreadable: not a verdict on the application, keep polling.
+            echo "::warning::Health poll got HTTP $API_HTTP_CODE ($(jq_or "$app_response" '.detail // .error // .message // empty' "non-JSON body"))"
+            app_status="unknown"
+          else
+            app_status=$(jq_or "$app_response" '.status // "unknown"' "unknown")
+          fi
           echo "Application status: $app_status"
 
           case "$app_status" in
