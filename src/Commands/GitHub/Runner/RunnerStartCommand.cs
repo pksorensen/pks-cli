@@ -24,6 +24,7 @@ public class RunnerStartCommand : RunnerCommand<RunnerStartCommand.Settings>
     private readonly PKS.Infrastructure.Services.Runner.IRunnerReaper _reaper;
     private readonly PKS.Infrastructure.Services.Expo.IExpoCredentialService _expoCredentials;
     private readonly PKS.Infrastructure.Services.TypeSafe.ITypeSafeCredentialService? _typeSafe;
+    private readonly ICoolifyLookupService? _coolifyLookup;
 
     public RunnerStartCommand(
         IRunnerDaemonService daemonService,
@@ -37,7 +38,8 @@ public class RunnerStartCommand : RunnerCommand<RunnerStartCommand.Settings>
         PKS.Infrastructure.Services.Runner.IRunnerReaper reaper,
         PKS.Infrastructure.Services.Expo.IExpoCredentialService expoCredentials,
         IAnsiConsole console,
-        PKS.Infrastructure.Services.TypeSafe.ITypeSafeCredentialService? typeSafe = null)
+        PKS.Infrastructure.Services.TypeSafe.ITypeSafeCredentialService? typeSafe = null,
+        ICoolifyLookupService? coolifyLookup = null)
         : base(console)
     {
         _daemonService = daemonService ?? throw new ArgumentNullException(nameof(daemonService));
@@ -51,6 +53,7 @@ public class RunnerStartCommand : RunnerCommand<RunnerStartCommand.Settings>
         _reaper = reaper ?? throw new ArgumentNullException(nameof(reaper));
         _expoCredentials = expoCredentials ?? throw new ArgumentNullException(nameof(expoCredentials));
         _typeSafe = typeSafe;
+        _coolifyLookup = coolifyLookup;
     }
 
     public class Settings : RunnerSettings
@@ -221,6 +224,12 @@ public class RunnerStartCommand : RunnerCommand<RunnerStartCommand.Settings>
                 ".pks-cli");
             Directory.CreateDirectory(logDir);
             var logPath = Path.Combine(logDir, "runner.log");
+
+            // Cache hits, refreshes and 429 retries of the Coolify lookup belong in this file: its
+            // ILogger is filtered to warnings on the console, and this is where a failed deploy is
+            // investigated from.
+            if (_coolifyLookup != null)
+                _coolifyLookup.Diagnostics = msg => AppendLog(logPath, $"[coolify] {msg}");
 
             // 5. Start credential server for git operations inside containers
             var firstRegistration = enabledRegistrations.First();

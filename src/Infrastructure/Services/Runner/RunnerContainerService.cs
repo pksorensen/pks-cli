@@ -236,6 +236,8 @@ public class RunnerContainerService : IRunnerContainerService
                 registration.Owner, registration.Repository, coolifyBranch,
                 "", "", jobId);
 
+            _coolifyTokenStore.RegisterRelookup(jobId,
+                () => LookupDeployableAppsAsync(registration, coolifyBranch, null, forceRefresh: true));
             try
             {
                 onProgress?.Invoke($"Coolify lookup: {registration.Owner}/{registration.Repository}@{coolifyBranch} (all environments)");
@@ -262,9 +264,13 @@ public class RunnerContainerService : IRunnerContainerService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Coolify lookup failed for {Owner}/{Repo}@{Branch} — PKS_TOKEN still valid for registry/git access",
+                // The job still runs — most jobs never deploy, and registry and git access do not
+                // depend on Coolify. But the failure is recorded against the job, so a deploy step
+                // gets this message (and a retry) from the broker instead of an empty "app not found".
+                _coolifyTokenStore.RegisterLookupFailure(jobId, CoolifyLookupFailure.From(ex));
+                _logger.LogError(ex, "Coolify lookup failed for {Owner}/{Repo}@{Branch} — PKS_TOKEN still valid for registry/git access",
                     registration.Owner, registration.Repository, coolifyBranch);
-                onProgress?.Invoke($"Warning: Coolify lookup failed: {ex.Message}");
+                onProgress?.Invoke($"ERROR: Coolify lookup failed (deploys from this job will retry it, then fail with this reason): {ex.Message}");
             }
 
             Dictionary<string, string>? idLabels = containerName != null
@@ -493,6 +499,8 @@ public class RunnerContainerService : IRunnerContainerService
                 registration.Owner, registration.Repository, coolifyBranch,
                 "", "", coolifyJobId);
 
+            _coolifyTokenStore.RegisterRelookup(coolifyJobId,
+                () => LookupDeployableAppsAsync(registration, coolifyBranch, null, forceRefresh: true));
             try
             {
                 onProgress?.Invoke($"Coolify lookup: {registration.Owner}/{registration.Repository}@{coolifyBranch} (all environments)");
@@ -513,9 +521,10 @@ public class RunnerContainerService : IRunnerContainerService
             }
             catch (Exception ex)
             {
-                _logger.LogWarning(ex, "Coolify lookup failed for {Owner}/{Repo}@{Branch} in existing container — PKS_TOKEN still valid",
+                _coolifyTokenStore.RegisterLookupFailure(coolifyJobId, CoolifyLookupFailure.From(ex));
+                _logger.LogError(ex, "Coolify lookup failed for {Owner}/{Repo}@{Branch} in existing container — PKS_TOKEN still valid",
                     registration.Owner, registration.Repository, coolifyBranch);
-                onProgress?.Invoke($"Warning: Coolify lookup failed: {ex.Message}");
+                onProgress?.Invoke($"ERROR: Coolify lookup failed (deploys from this job will retry it, then fail with this reason): {ex.Message}");
             }
 
             // Step 1: Install the GitHub Actions runner to a unique path
@@ -731,15 +740,19 @@ public class RunnerContainerService : IRunnerContainerService
     /// job's own branch, which is the common case where a release on <c>main</c> deploys the app
     /// tracking <c>main</c>.
     ///
-    /// A failed lookup for one extra repository is logged and skipped rather than thrown: it must
-    /// not cost the job the applications that did resolve, nor its registry and git credentials.
+    /// A malformed entry is logged and skipped. A Coolify that did not answer is not: that would
+    /// register a list missing this repository's applications as if it were complete, so the
+    /// <see cref="CoolifyLookupException"/> propagates and the job records the failure.
     /// </summary>
     private async Task<List<CoolifyAppMatch>> LookupDeployableAppsAsync(
         RunnerRegistration registration,
         string branch,
-        Action<string>? onProgress)
+        Action<string>? onProgress,
+        bool forceRefresh = false)
     {
-        var apps = await _coolifyLookup.FindAllAppsAsync(registration.Owner, registration.Repository, branch);
+        var apps = forceRefresh
+            ? await _coolifyLookup.FindAllAppsAsync(registration.Owner, registration.Repository, branch, forceRefresh: true)
+            : await _coolifyLookup.FindAllAppsAsync(registration.Owner, registration.Repository, branch);
 
         foreach (var entry in registration.DeployRepositories ?? new List<string>())
         {
@@ -759,7 +772,9 @@ public class RunnerContainerService : IRunnerContainerService
             try
             {
                 onProgress?.Invoke($"Coolify lookup: {slug}@{extraBranch} (deploy repository of {registration.Owner}/{registration.Repository})");
-                var extra = await _coolifyLookup.FindAllAppsAsync(parts[0], parts[1], extraBranch);
+                var extra = forceRefresh
+                    ? await _coolifyLookup.FindAllAppsAsync(parts[0], parts[1], extraBranch, forceRefresh: true)
+                    : await _coolifyLookup.FindAllAppsAsync(parts[0], parts[1], extraBranch);
 
                 foreach (var app in extra)
                 {
@@ -770,6 +785,12 @@ public class RunnerContainerService : IRunnerContainerService
 
                 _logger.LogInformation("Deploy repository {Slug}@{Branch} contributed {Count} app(s) to {Owner}/{Repo}",
                     slug, extraBranch, extra.Count, registration.Owner, registration.Repository);
+            }
+            catch (CoolifyLookupException)
+            {
+                // Coolify did not answer. Skipping this repository would register an incomplete list
+                // as if it were complete — the deployable of a coordination repository lives here.
+                throw;
             }
             catch (Exception ex)
             {

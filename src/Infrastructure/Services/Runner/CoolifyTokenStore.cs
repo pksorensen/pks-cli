@@ -80,11 +80,114 @@ public interface ICoolifyTokenStore
 
     /// <summary>Resolve by the application the workflow named outright, optionally narrowed by environment.</summary>
     CoolifyAppResolution ResolveByJobIdAndApp(string jobId, string app, string? environment = null);
+
+    /// <summary>
+    /// Record how to redo this job's lookup. The broker uses it when the job asks for an application
+    /// it was not registered with — created after dispatch, or missing because the dispatch-time
+    /// lookup failed.
+    /// </summary>
+    void RegisterRelookup(string jobId, Func<Task<List<CoolifyAppMatch>>> relookup);
+
+    /// <summary>
+    /// Record that this job's lookup failed, so the broker answers with the reason instead of an
+    /// empty "app not found".
+    /// </summary>
+    void RegisterLookupFailure(string jobId, CoolifyLookupFailure failure);
+
+    CoolifyLookupFailure? GetLookupFailure(string jobId);
+
+    /// <summary>
+    /// Redo the job's lookup, at most once per <see cref="CoolifyTokenStore.MinRelookupInterval"/> and
+    /// shared between concurrent callers. On success the job's applications are replaced and any
+    /// recorded failure cleared; on failure the failure is recorded. Returns false when there is no
+    /// relookup registered or the last one was too recent.
+    /// </summary>
+    Task<bool> TryRelookupAsync(string jobId);
+}
+
+/// <summary>Why a job has no (trustworthy) application list — shown to the job verbatim.</summary>
+public sealed record CoolifyLookupFailure(string Message, bool Retryable, bool RateLimited, int? RetryAfterSeconds)
+{
+    public static CoolifyLookupFailure From(Exception ex) => ex is CoolifyLookupException cle
+        ? new(cle.Message, cle.Retryable, cle.RateLimited, cle.RetryAfter is { } ra ? (int)Math.Ceiling(ra.TotalSeconds) : null)
+        : new($"Coolify lookup failed: {ex.Message}", true, false, null);
 }
 
 public class CoolifyTokenStore : ICoolifyTokenStore
 {
     private readonly ConcurrentDictionary<string, List<CoolifyAppMatch>> _store = new();
+    private readonly ConcurrentDictionary<string, CoolifyLookupFailure> _failures = new();
+    private readonly ConcurrentDictionary<string, RelookupState> _relookups = new();
+    private readonly TimeProvider _time;
+
+    /// <summary>
+    /// The least time between two relookups for one job. The deploy action polls the broker every 15 s;
+    /// without this floor a job whose application is genuinely absent would refetch on every poll.
+    /// </summary>
+    public static TimeSpan MinRelookupInterval { get; set; } = TimeSpan.FromSeconds(20);
+
+    public CoolifyTokenStore() : this(TimeProvider.System) { }
+
+    internal CoolifyTokenStore(TimeProvider time) => _time = time;
+
+    private sealed class RelookupState
+    {
+        public required Func<Task<List<CoolifyAppMatch>>> Relookup { get; init; }
+        public readonly object Gate = new();
+        public DateTimeOffset LastRun = DateTimeOffset.MinValue;
+        public Task? InFlight;
+    }
+
+    public void RegisterRelookup(string jobId, Func<Task<List<CoolifyAppMatch>>> relookup)
+        => _relookups[jobId] = new RelookupState { Relookup = relookup };
+
+    public void RegisterLookupFailure(string jobId, CoolifyLookupFailure failure)
+        => _failures[jobId] = failure;
+
+    public CoolifyLookupFailure? GetLookupFailure(string jobId)
+        => _failures.TryGetValue(jobId, out var failure) ? failure : null;
+
+    public async Task<bool> TryRelookupAsync(string jobId)
+    {
+        if (!_relookups.TryGetValue(jobId, out var state))
+            return false;
+
+        Task task;
+        lock (state.Gate)
+        {
+            if (state.InFlight == null)
+            {
+                if (_time.GetUtcNow() - state.LastRun < MinRelookupInterval)
+                    return false;
+                state.LastRun = _time.GetUtcNow();
+                state.InFlight = RunRelookupAsync(jobId, state);
+            }
+            task = state.InFlight;
+        }
+
+        await task.ConfigureAwait(false);
+        return true;
+    }
+
+    private async Task RunRelookupAsync(string jobId, RelookupState state)
+    {
+        await Task.Yield();
+        try
+        {
+            var apps = await state.Relookup().ConfigureAwait(false);
+            _store[jobId] = new List<CoolifyAppMatch>(apps);
+            _failures.TryRemove(jobId, out _);
+        }
+        catch (Exception ex)
+        {
+            _failures[jobId] = CoolifyLookupFailure.From(ex);
+        }
+        finally
+        {
+            lock (state.Gate)
+                state.InFlight = null;
+        }
+    }
 
     public void Register(string jobId, CoolifyAppMatch appMatch)
     {
@@ -94,6 +197,7 @@ public class CoolifyTokenStore : ICoolifyTokenStore
     public void RegisterAll(string jobId, IEnumerable<CoolifyAppMatch> apps)
     {
         _store[jobId] = new List<CoolifyAppMatch>(apps);
+        _failures.TryRemove(jobId, out _);
     }
 
     public CoolifyAppMatch? GetByJobId(string jobId) => ResolveByJobId(jobId).App;
@@ -189,6 +293,8 @@ public class CoolifyTokenStore : ICoolifyTokenStore
     public void Remove(string jobId)
     {
         _store.TryRemove(jobId, out _);
+        _failures.TryRemove(jobId, out _);
+        _relookups.TryRemove(jobId, out _);
     }
 
     /// <summary>

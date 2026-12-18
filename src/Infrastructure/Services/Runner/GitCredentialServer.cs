@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Net;
+using System.Text.Json;
 using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
@@ -439,6 +440,123 @@ public class GitCredentialServer : IAsyncDisposable
     }
 
     /// <summary>
+    /// When the job asked for something it was not registered with, redo its lookup once (gated
+    /// and shared — see <see cref="ICoolifyTokenStore.TryRelookupAsync"/>) and resolve again. This is
+    /// what makes an application created after dispatch, or one missing because the dispatch-time
+    /// lookup was throttled, deployable without a rerun.
+    /// </summary>
+    private async Task<CoolifyAppResolution> ResolveAppWithRelookupAsync(JobTokenClaims claims, HttpRequest request)
+    {
+        var resolution = ResolveApp(claims, request);
+        if (resolution.IsResolved || resolution.IsAmbiguous || _tokenStore == null || !string.IsNullOrEmpty(claims.AppUuid))
+            return resolution;
+
+        var before = _tokenStore.GetAllByJobId(claims.JobId).Count;
+        if (!await _tokenStore.TryRelookupAsync(claims.JobId))
+            return resolution;
+
+        var after = _tokenStore.GetAllByJobId(claims.JobId).Count;
+        var failure = _tokenStore.GetLookupFailure(claims.JobId);
+        _onLog?.Invoke(failure == null
+            ? $"Relookup for job {claims.JobId}: {before} -> {after} app(s)"
+            : $"Relookup for job {claims.JobId} failed: {failure.Message}");
+
+        return ResolveApp(claims, request);
+    }
+
+    /// <summary>
+    /// The answer for a job whose lookup failed: 503 with the reason, so the job log says
+    /// "rate-limited (429) after N attempts" instead of "HTTP 404 for environment 'production'".
+    /// </summary>
+    private IResult LookupFailedResponse(CoolifyLookupFailure failure, HttpRequest request)
+    {
+        _onLog?.Invoke($"LOOKUP FAILED (503): app={request.Query["app"].FirstOrDefault() ?? "(none)"}, " +
+                       $"env={request.Query["environment"].FirstOrDefault() ?? "(none)"}: {failure.Message}");
+        return Results.Json(new
+        {
+            error = "coolify lookup failed",
+            detail = failure.Message,
+            retryable = failure.Retryable,
+            rate_limited = failure.RateLimited,
+            retry_after_seconds = failure.RetryAfterSeconds ?? 30,
+            requested_app = request.Query["app"].FirstOrDefault() ?? "(none)",
+            requested_environment = request.Query["environment"].FirstOrDefault() ?? "(none)"
+        }, statusCode: 503);
+    }
+
+    private static readonly HttpClient CoolifyProxyHttp = new() { Timeout = TimeSpan.FromSeconds(60) };
+
+    /// <summary>
+    /// Send one request to Coolify for the deploy action and turn whatever comes back into JSON.
+    ///
+    /// Coolify's own JSON (success or error) passes through with its status. Anything else — the HTML
+    /// page Laravel renders for a 429 without <c>Accept: application/json</c>, a proxy's error page,
+    /// an empty body — becomes <c>{error, upstream_status, retryable, retry_after_seconds}</c>. The
+    /// action parses every body with jq under <c>bash -e</c>; an HTML body there is a
+    /// <c>parse error</c> that kills the step (pks-agent-linkedin 0.0.72, build poll 8).
+    ///
+    /// <paramref name="retryOn429"/> retries a throttled request inside the broker, honouring
+    /// <c>Retry-After</c>. It is safe for the deploy POST because Laravel's throttle rejects before
+    /// the controller runs; timeouts are never retried there, since the deploy may have been queued.
+    /// </summary>
+    internal static async Task<IResult> ProxyCoolifyAsync(
+        HttpClient http, Func<HttpRequestMessage> buildRequest, int retryOn429, Func<TimeSpan, Task>? delay = null)
+    {
+        delay ??= d => Task.Delay(d);
+
+        for (var attempt = 0; ; attempt++)
+        {
+            using var request = buildRequest();
+            request.Headers.Accept.Add(new System.Net.Http.Headers.MediaTypeWithQualityHeaderValue("application/json"));
+            using var response = await http.SendAsync(request);
+            var body = await response.Content.ReadAsStringAsync();
+            var status = (int)response.StatusCode;
+            var retryAfter = CoolifyApiClient.ReadRetryAfter(response, TimeSpan.FromSeconds(60));
+
+            if (status == 429 && attempt < retryOn429)
+            {
+                var wait = retryAfter ?? TimeSpan.FromSeconds(5 * (attempt + 1));
+                if (wait > TimeSpan.FromSeconds(30))
+                    wait = TimeSpan.FromSeconds(30);
+                await delay(wait);
+                continue;
+            }
+
+            if (IsJson(body))
+                return Results.Text(body, "application/json", statusCode: status);
+
+            var ok = status is >= 200 and < 300;
+            return Results.Json(new
+            {
+                error = status == 429
+                    ? "Coolify API rate-limited (429)"
+                    : ok ? $"Coolify answered HTTP {status} with a non-JSON body" : $"Coolify answered HTTP {status}",
+                upstream_status = status,
+                retryable = status == 429 || status >= 500 || ok,
+                retry_after_seconds = retryAfter is { } ra ? (int)Math.Ceiling(ra.TotalSeconds) : (int?)null,
+                body_excerpt = CoolifyApiClient.Excerpt(body)
+            }, statusCode: ok ? 502 : status);
+        }
+    }
+
+    private static int StatusOf(IResult result) => result is IStatusCodeHttpResult { StatusCode: { } code } ? code : 200;
+
+    private static bool IsJson(string body)
+    {
+        if (string.IsNullOrWhiteSpace(body))
+            return false;
+        try
+        {
+            using var _ = JsonDocument.Parse(body);
+            return true;
+        }
+        catch (JsonException)
+        {
+            return false;
+        }
+    }
+
+    /// <summary>
     /// The refusal for an ambiguous resolution: 409, every candidate named, and how to say which
     /// one was meant. Answering 2xx here is how a deploy reaches a box nobody chose, and the job
     /// cannot see the candidate list unless this response carries it.
@@ -516,7 +634,7 @@ public class GitCredentialServer : IAsyncDisposable
                 statusCode: (int)HttpStatusCode.ServiceUnavailable);
         });
 
-        _app.MapGet("/coolify/token", (HttpRequest request) =>
+        _app.MapGet("/coolify/token", async (HttpRequest request) =>
         {
             var claims = ValidateRequest(request);
             if (claims == null)
@@ -529,13 +647,21 @@ public class GitCredentialServer : IAsyncDisposable
             var allApps = _tokenStore?.GetAllByJobId(claims.JobId) ?? new List<CoolifyAppMatch>();
             _onLog?.Invoke($"Token request: job={claims.JobId}, requested_app={requestedApp}, requested_env={requestedEnv}, available_apps=[{string.Join(", ", allApps.Select(a => $"{a.Name}(uuid={a.Uuid}, env={a.EnvironmentName})"))}]");
 
-            var resolution = ResolveApp(claims, request);
+            var resolution = await ResolveAppWithRelookupAsync(claims, request);
             if (resolution.IsAmbiguous)
                 return AmbiguousResponse(resolution, request);
 
             var app = resolution.App;
             if (app == null)
+            {
+                if (_tokenStore?.GetLookupFailure(claims.JobId) is { } failure)
+                    return LookupFailedResponse(failure, request);
+
+                allApps = _tokenStore?.GetAllByJobId(claims.JobId) ?? new List<CoolifyAppMatch>();
                 return Results.Json(new { error = "app not found", requested_app = requestedApp, requested_environment = requestedEnv, available = allApps.Select(a => new { a.Name, a.Uuid, environment = a.EnvironmentName }) }, statusCode: 404);
+            }
+
+            allApps = _tokenStore?.GetAllByJobId(claims.JobId) ?? allApps;
 
             if (resolution.TieBreak != null)
                 _onLog?.Invoke($"Tie broken by instance role: {resolution.TieBreak}");
@@ -560,11 +686,14 @@ public class GitCredentialServer : IAsyncDisposable
             if (claims == null)
                 return Results.Json(new { error = "unauthorized" }, statusCode: 401);
 
-            var resolution = ResolveApp(claims, request);
+            var resolution = await ResolveAppWithRelookupAsync(claims, request);
             if (resolution.IsAmbiguous)
                 return AmbiguousResponse(resolution, request);
 
             var app = resolution.App;
+            if (app == null && _tokenStore?.GetLookupFailure(claims.JobId) is { } failure)
+                return LookupFailedResponse(failure, request);
+
             if (app == null)
             {
                 // Name the miss. This endpoint used to answer a bare "app not found", which reads as
@@ -589,20 +718,21 @@ public class GitCredentialServer : IAsyncDisposable
 
             try
             {
-                using var httpClient = new HttpClient();
                 var deployUrl = app.WebhookUrl;
 
                 // POST, not GET. Coolify 4.3.14 moved every action endpoint (/deploy, and the
                 // application start/restart/stop routes) to POST and answers GET with a 405 and
                 // `Allow: POST` from OtherController::post_required. The uuid stays in the query
                 // string — deploy() reads it with $request->input(), which covers both.
-                using var deployRequest = new HttpRequestMessage(HttpMethod.Post, deployUrl);
-                deployRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
-                var response = await httpClient.SendAsync(deployRequest);
-                var body = await response.Content.ReadAsStringAsync();
+                var result = await ProxyCoolifyAsync(CoolifyProxyHttp, () =>
+                {
+                    var deployRequest = new HttpRequestMessage(HttpMethod.Post, deployUrl);
+                    deployRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
+                    return deployRequest;
+                }, retryOn429: 2);
 
-                _onLog?.Invoke($"Deploy proxy response: {(int)response.StatusCode} for app {app.Uuid}");
-                return Results.Text(body, "application/json", statusCode: (int)response.StatusCode);
+                _onLog?.Invoke($"Deploy proxy response: {StatusOf(result)} for app {app.Uuid}");
+                return result;
             }
             catch (Exception ex)
             {
@@ -622,19 +752,23 @@ public class GitCredentialServer : IAsyncDisposable
                 return AmbiguousResponse(resolution, request);
 
             var app = resolution.App;
+            if (app == null && _tokenStore?.GetLookupFailure(claims.JobId) is { } failure)
+                return LookupFailedResponse(failure, request);
             if (app == null)
                 return Results.Json(new { error = "app not found" }, statusCode: 404);
 
             try
             {
-                using var httpClient = new HttpClient();
                 var baseUrl = app.InstanceUrl.TrimEnd('/');
-                using var statusRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/deployments/{uuid}");
-                statusRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
-                var response = await httpClient.SendAsync(statusRequest);
-                var body = await response.Content.ReadAsStringAsync();
-
-                return Results.Text(body, "application/json", statusCode: (int)response.StatusCode);
+                var result = await ProxyCoolifyAsync(CoolifyProxyHttp, () =>
+                {
+                    var statusRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/deployments/{uuid}");
+                    statusRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
+                    return statusRequest;
+                }, retryOn429: 0);
+                if (StatusOf(result) is not (>= 200 and < 300))
+                    _onLog?.Invoke($"Deployment status proxy answered {StatusOf(result)} for deployment {uuid}");
+                return result;
             }
             catch (Exception ex)
             {
@@ -654,19 +788,23 @@ public class GitCredentialServer : IAsyncDisposable
                 return AmbiguousResponse(resolution, request);
 
             var app = resolution.App;
+            if (app == null && _tokenStore?.GetLookupFailure(claims.JobId) is { } failure)
+                return LookupFailedResponse(failure, request);
             if (app == null)
                 return Results.Json(new { error = "app not found" }, statusCode: 404);
 
             try
             {
-                using var httpClient = new HttpClient();
                 var baseUrl = app.InstanceUrl.TrimEnd('/');
-                using var healthRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/applications/{uuid}");
-                healthRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
-                var response = await httpClient.SendAsync(healthRequest);
-                var body = await response.Content.ReadAsStringAsync();
-
-                return Results.Text(body, "application/json", statusCode: (int)response.StatusCode);
+                var result = await ProxyCoolifyAsync(CoolifyProxyHttp, () =>
+                {
+                    var healthRequest = new HttpRequestMessage(HttpMethod.Get, $"{baseUrl}/api/v1/applications/{uuid}");
+                    healthRequest.Headers.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", app.Token);
+                    return healthRequest;
+                }, retryOn429: 0);
+                if (StatusOf(result) is not (>= 200 and < 300))
+                    _onLog?.Invoke($"Application status proxy answered {StatusOf(result)} for app {uuid}");
+                return result;
             }
             catch (Exception ex)
             {

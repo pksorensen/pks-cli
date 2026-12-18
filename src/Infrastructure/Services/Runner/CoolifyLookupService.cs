@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Net.Http.Headers;
 using System.Text.Json;
 using Microsoft.Extensions.Logging;
@@ -33,8 +34,25 @@ public interface ICoolifyLookupService
     /// <summary>
     /// Find ALL Coolify applications matching a GitHub repository and branch,
     /// across all environments, without filtering or disambiguation.
+    ///
+    /// Served from a per-instance cache. Throws <see cref="CoolifyLookupException"/> rather than
+    /// returning a partial list: an empty list means "this repository has no application", never
+    /// "Coolify did not answer".
     /// </summary>
     Task<List<CoolifyAppMatch>> FindAllAppsAsync(string owner, string repo, string branch);
+
+    /// <summary>
+    /// As <see cref="FindAllAppsAsync(string, string, string)"/>, but with <paramref name="forceRefresh"/>
+    /// the cached lists are refetched first (unless younger than the minimum refresh interval) — for a
+    /// caller that asked for an application the cache does not have, such as one created a minute ago.
+    /// </summary>
+    Task<List<CoolifyAppMatch>> FindAllAppsAsync(string owner, string repo, string branch, bool forceRefresh);
+
+    /// <summary>
+    /// Where cache, refresh and retry lines go. The daemon points it at runner.log, because the
+    /// <c>ILogger</c> here is filtered to warnings on the console and never reaches that file.
+    /// </summary>
+    Action<string>? Diagnostics { get; set; }
 }
 
 public class CoolifyLookupService : ICoolifyLookupService
@@ -42,15 +60,48 @@ public class CoolifyLookupService : ICoolifyLookupService
     private readonly ICoolifyConfigurationService _configService;
     private readonly ICoolifyApiService _apiService;
     private readonly ILogger<CoolifyLookupService> _logger;
+    private readonly CoolifyLookupOptions _options;
+    private readonly TimeProvider _time;
+    private readonly CoolifyApiClient _api;
+    private readonly ConcurrentDictionary<string, InstanceCache> _caches = new();
 
     public CoolifyLookupService(
         ICoolifyConfigurationService configService,
         ICoolifyApiService apiService,
         ILogger<CoolifyLookupService> logger)
+        : this(configService, apiService, logger, new HttpClient { Timeout = Timeout.InfiniteTimeSpan },
+            new CoolifyLookupOptions(), TimeProvider.System, (d, ct) => Task.Delay(d, ct), Random.Shared)
+    {
+    }
+
+    /// <summary>Test seam: the HTTP handler, the clock, the delay and the jitter source are all injectable.</summary>
+    internal CoolifyLookupService(
+        ICoolifyConfigurationService configService,
+        ICoolifyApiService apiService,
+        ILogger<CoolifyLookupService> logger,
+        HttpClient http,
+        CoolifyLookupOptions options,
+        TimeProvider time,
+        Func<TimeSpan, CancellationToken, Task> delay,
+        Random random)
     {
         _configService = configService;
         _apiService = apiService;
         _logger = logger;
+        _options = options;
+        _time = time;
+        _api = new CoolifyApiClient(http, options, delay, random, msg => Trace(msg));
+    }
+
+    public Action<string>? Diagnostics { get; set; }
+
+    /// <summary>Requests sent to Coolify by the cached lookup, retries included.</summary>
+    internal long RequestCount => _api.RequestCount;
+
+    private void Trace(string message)
+    {
+        _logger.LogInformation("{Message}", message);
+        try { Diagnostics?.Invoke(message); } catch { /* a broken log sink must not break a lookup */ }
     }
 
     public async Task<CoolifyAppMatch?> FindAppAsync(string owner, string repo, string branch, string? environment = null)
@@ -165,7 +216,10 @@ public class CoolifyLookupService : ICoolifyLookupService
         return matches[0].Match;
     }
 
-    public async Task<List<CoolifyAppMatch>> FindAllAppsAsync(string owner, string repo, string branch)
+    public Task<List<CoolifyAppMatch>> FindAllAppsAsync(string owner, string repo, string branch)
+        => FindAllAppsAsync(owner, repo, branch, forceRefresh: false);
+
+    public async Task<List<CoolifyAppMatch>> FindAllAppsAsync(string owner, string repo, string branch, bool forceRefresh)
     {
         var instances = await _configService.ListInstancesAsync();
         if (!instances.Any())
@@ -173,119 +227,321 @@ public class CoolifyLookupService : ICoolifyLookupService
 
         var fullRepo = $"{owner}/{repo}";
         var result = new List<CoolifyAppMatch>();
+        var failures = new List<(CoolifyInstance Instance, CoolifyLookupException Error)>();
 
         foreach (var instance in instances)
         {
             try
             {
-                // Step 1: Find all matching apps via flat list (reliable, always has git info)
-                var apps = await FetchApplicationsAsync(instance);
-                var matchedApps = new List<CoolifyAppMatch>();
-
-                foreach (var app in apps)
-                {
-                    var gitRepo = app.GetProperty("git_repository").GetString() ?? "";
-                    var gitBranch = app.GetProperty("git_branch").GetString() ?? "";
-                    var uuid = app.GetProperty("uuid").GetString() ?? "";
-
-                    if (RepoMatches(gitRepo, fullRepo) &&
-                        string.Equals(gitBranch, branch, StringComparison.OrdinalIgnoreCase))
-                    {
-                        matchedApps.Add(BuildAppMatch(app, instance, uuid));
-                    }
-                }
-
-                if (matchedApps.Count == 0)
-                    continue;
-
-                // Step 2: Map environment_id → environment name
-                // The flat API has environment_id but not the name; the projects API has the names
-                var envIdToName = await BuildEnvironmentIdMapAsync(instance);
-
-                var appsByUuid = new Dictionary<string, JsonElement>();
-                foreach (var app in apps)
-                {
-                    var uuid = app.GetProperty("uuid").GetString() ?? "";
-                    if (!string.IsNullOrEmpty(uuid))
-                        appsByUuid[uuid] = app;
-                }
-
-                foreach (var match in matchedApps)
-                {
-                    if (appsByUuid.TryGetValue(match.Uuid, out var appJson) &&
-                        appJson.TryGetProperty("environment_id", out var envIdProp) &&
-                        envIdProp.TryGetInt32(out var envId) &&
-                        envIdToName.TryGetValue(envId, out var envName))
-                    {
-                        match.EnvironmentName = envName;
-                    }
-
-                    _logger.LogInformation(
-                        "Coolify match: {Name} (uuid={Uuid}, env={Env}) on {Instance} fqdn={Fqdn}",
-                        match.Name, match.Uuid, match.EnvironmentName, instance.Url, match.Fqdn);
-                }
-
-                result.AddRange(matchedApps);
+                result.AddRange(await LookupInstanceAsync(instance, fullRepo, branch, forceRefresh));
             }
-            catch (Exception ex)
+            catch (CoolifyLookupException ex)
             {
-                _logger.LogWarning(ex, "Failed to query Coolify instance {Url}", instance.Url);
+                failures.Add((instance, ex));
             }
         }
+
+        if (failures.Count == 0)
+            return result;
+
+        // A primary that did not answer makes the whole answer unusable: with its applications
+        // missing, a standby's copy of the same application is the only candidate left and wins
+        // without a tie to break — the wrong-box deploy of 2026-11-01. A standby that did not answer
+        // cannot do that (it only ever loses ties), so its absence is logged and tolerated; the worst
+        // it causes is a loud "not found" for an application that lives only on the standby.
+        var primaryFailures = failures.Where(f => !IsStandby(f.Instance)).ToList();
+        foreach (var (instance, error) in failures.Where(f => IsStandby(f.Instance)))
+            Trace($"WARNING: standby instance {instance.Url} skipped for {fullRepo}@{branch}: {error.Message}");
+
+        if (primaryFailures.Count == 0)
+            return result;
+
+        var first = primaryFailures[0].Error;
+        var message = primaryFailures.Count == 1
+            ? $"Coolify lookup for {fullRepo}@{branch} failed: {first.Message}"
+            : $"Coolify lookup for {fullRepo}@{branch} failed on {primaryFailures.Count} instances: " +
+              string.Join("; ", primaryFailures.Select(f => f.Error.Message));
+        Trace("ERROR: " + message);
+        throw new CoolifyLookupException(message, first.InstanceUrl, first.RateLimited, first.Attempts, first.RetryAfter, first)
+        {
+            Retryable = primaryFailures.All(f => f.Error.Retryable)
+        };
+    }
+
+    private static bool IsStandby(CoolifyInstance instance)
+        => string.Equals(instance.Role, CoolifyInstanceRoles.Standby, StringComparison.OrdinalIgnoreCase);
+
+    private InstanceCache CacheFor(CoolifyInstance instance)
+        => _caches.GetOrAdd(instance.Url.TrimEnd('/') + "\n" + instance.Token, _ => new InstanceCache());
+
+    private async Task<List<CoolifyAppMatch>> LookupInstanceAsync(
+        CoolifyInstance instance, string fullRepo, string branch, bool forceRefresh)
+    {
+        var cache = CacheFor(instance);
+        var before = _api.RequestCount;
+
+        var appsRead = await cache.Apps.GetAsync(() => FetchAppRecordsAsync(instance), _time,
+            _options.AppsTtl, forceRefresh, _options.MinRefreshInterval);
+        var matched = Match(appsRead.Value, fullRepo, branch);
+
+        // Nothing matched in a list we did not just fetch: the application may be newer than the
+        // cache. Refetch once — the minimum refresh interval keeps the many repositories that have no
+        // application at all from turning every dispatch into a fetch.
+        if (matched.Count == 0 && appsRead.Source == CoolifyCacheSource.Hit && !forceRefresh)
+        {
+            appsRead = await cache.Apps.GetAsync(() => FetchAppRecordsAsync(instance), _time,
+                _options.AppsTtl, force: true, _options.MinRefreshInterval);
+            matched = Match(appsRead.Value, fullRepo, branch);
+        }
+
+        if (appsRead.Source == CoolifyCacheSource.Stale)
+            Trace($"WARNING: serving stale application list for {instance.Url} — refresh failed: {appsRead.RefreshError?.Message}");
+
+        if (matched.Count == 0)
+        {
+            Trace($"lookup {fullRepo}@{branch} on {instance.Url}: 0 app(s) [apps={Describe(appsRead.Source)}, requests={_api.RequestCount - before}]");
+            return new List<CoolifyAppMatch>();
+        }
+
+        var wanted = matched
+            .Where(a => string.IsNullOrEmpty(a.EnvironmentName) && a.EnvironmentId.HasValue)
+            .Select(a => a.EnvironmentId!.Value)
+            .ToHashSet();
+
+        var envNames = wanted.Count == 0
+            ? new Dictionary<int, string>()
+            : await ResolveEnvironmentNamesAsync(instance, cache, wanted);
+
+        var result = new List<CoolifyAppMatch>();
+        foreach (var record in matched)
+        {
+            var envName = record.EnvironmentName;
+            if (string.IsNullOrEmpty(envName) && record.EnvironmentId is { } id && envNames.TryGetValue(id, out var resolved))
+                envName = resolved;
+
+            if (string.IsNullOrEmpty(envName))
+            {
+                // Coolify does not have applications outside an environment, so a blank here means
+                // the lookup is broken, not that the application is environment-less. Registering it
+                // blank is what let a 'production' request see only the other box's copy.
+                throw new CoolifyLookupException(
+                    $"Coolify application {record.Name} (uuid={record.Uuid}) on {instance.Url} has environment_id=" +
+                    $"{record.EnvironmentId?.ToString() ?? "null"}, which no project on that instance lists",
+                    instance.Url.TrimEnd('/'), rateLimited: false, attempts: 0);
+            }
+
+            var match = BuildAppMatch(record, instance);
+            match.EnvironmentName = envName;
+            result.Add(match);
+        }
+
+        Trace($"lookup {fullRepo}@{branch} on {instance.Url}: {result.Count} app(s) " +
+              $"[{string.Join(", ", result.Select(m => $"{m.Name}(uuid={m.Uuid}, env={m.EnvironmentName})"))}] " +
+              $"[apps={Describe(appsRead.Source)}, requests={_api.RequestCount - before}]");
 
         return result;
     }
 
-    /// <summary>
-    /// Builds a map of environment ID → environment name by walking all projects.
-    /// The flat /api/v1/applications response has environment_id but not the name.
-    /// </summary>
-    private async Task<Dictionary<int, string>> BuildEnvironmentIdMapAsync(CoolifyInstance instance)
+    private static string Describe(CoolifyCacheSource source) => source switch
     {
-        var map = new Dictionary<int, string>();
+        CoolifyCacheSource.Hit => "cached",
+        CoolifyCacheSource.Fetched => "fetched",
+        CoolifyCacheSource.Shared => "shared-fetch",
+        CoolifyCacheSource.Stale => "STALE",
+        _ => source.ToString()
+    };
 
-        try
+    private static List<CoolifyAppRecord> Match(List<CoolifyAppRecord> apps, string fullRepo, string branch)
+        => apps.Where(a => RepoMatches(a.GitRepository, fullRepo) &&
+                           string.Equals(a.GitBranch, branch, StringComparison.OrdinalIgnoreCase)).ToList();
+
+    /// <summary>
+    /// Name the environments behind <paramref name="wanted"/> ids, fetching as few projects as possible.
+    ///
+    /// The flat application list carries <c>environment_id</c> but no name, and nothing in Coolify 4.5
+    /// maps an environment id to its project — neither the application detail nor the project list
+    /// does. The names live only in each project's detail. This used to fetch every project's detail
+    /// (through <c>GetProjectsWithResourcesAsync</c>, which also fetched every environment) on every
+    /// dispatch. Now each project's environments are cached for <see cref="CoolifyLookupOptions.ProjectsTtl"/>
+    /// and the walk stops at the first moment every wanted id has a name.
+    /// </summary>
+    private async Task<Dictionary<int, string>> ResolveEnvironmentNamesAsync(
+        CoolifyInstance instance, InstanceCache cache, HashSet<int> wanted)
+    {
+        var names = new Dictionary<int, string>();
+        var missing = new HashSet<int>(wanted);
+        CoolifyLookupException? failure = null;
+
+        void Take(Dictionary<int, string> envs)
         {
-            var projects = await _apiService.GetProjectsWithResourcesAsync(instance);
-
-            foreach (var project in projects)
+            foreach (var id in missing.ToList())
             {
-                try
+                if (envs.TryGetValue(id, out var name))
                 {
-                    var rawJson = await _apiService.GetRawProjectsJsonAsync(instance, project.Uuid);
-                    var doc = JsonDocument.Parse(rawJson);
-
-                    if (!doc.RootElement.TryGetProperty("environments", out var envsProp) ||
-                        envsProp.ValueKind != JsonValueKind.Array)
-                        continue;
-
-                    foreach (var env in envsProp.EnumerateArray())
-                    {
-                        var envName = env.TryGetProperty("name", out var envNameProp)
-                            ? envNameProp.GetString() ?? "" : "";
-                        var envId = env.TryGetProperty("id", out var envIdProp) && envIdProp.TryGetInt32(out var id)
-                            ? id : -1;
-
-                        if (envId >= 0 && !string.IsNullOrEmpty(envName))
-                        {
-                            map[envId] = envName;
-                            _logger.LogInformation("Environment map: id={Id} → {Name} (project={Project})",
-                                envId, envName, project.Name);
-                        }
-                    }
-                }
-                catch (Exception ex)
-                {
-                    _logger.LogDebug(ex, "Failed to fetch environments for project {Uuid}", project.Uuid);
+                    names[id] = name;
+                    missing.Remove(id);
                 }
             }
         }
-        catch (Exception ex)
+
+        async Task<bool> ReadProjectAsync(string projectUuid, bool force)
         {
-            _logger.LogWarning(ex, "Failed to build environment name map from projects API");
+            var entry = cache.ProjectEnvironments.GetOrAdd(projectUuid, _ => new SingleFlightCache<Dictionary<int, string>>());
+            try
+            {
+                var read = await entry.GetAsync(() => FetchProjectEnvironmentsAsync(instance, projectUuid), _time,
+                    _options.ProjectsTtl, force, _options.MinRefreshInterval);
+                if (read.Source == CoolifyCacheSource.Stale)
+                    Trace($"WARNING: serving stale environments of project {projectUuid} on {instance.Url} — refresh failed: {read.RefreshError?.Message}");
+                Take(read.Value);
+                return true;
+            }
+            catch (CoolifyLookupException ex)
+            {
+                failure ??= ex;
+                return false;
+            }
+        }
+
+        // 1. Projects already known to hold a wanted id: fresh ones answer from cache, stale ones are
+        //    refreshed (or served stale if the refresh fails). No project list needed.
+        foreach (var (projectUuid, entry) in cache.ProjectEnvironments.ToArray())
+        {
+            if (missing.Count == 0)
+                break;
+            var known = entry.Peek(out _);
+            if (known != null && known.Keys.Any(missing.Contains))
+                await ReadProjectAsync(projectUuid, force: false);
+        }
+
+        if (missing.Count == 0)
+            return names;
+
+        // 2. Walk the projects we have not looked at (or whose entry is stale), stopping when done.
+        //    Then, once, the same with a refreshed project list and refetched details — an
+        //    environment can be added to a project whose cached entry is still fresh.
+        for (var pass = 0; pass < 2 && missing.Count > 0 && failure == null; pass++)
+        {
+            var force = pass == 1;
+            List<CoolifyProjectRef> projects;
+            try
+            {
+                var read = await cache.Projects.GetAsync(() => FetchProjectRefsAsync(instance), _time,
+                    _options.ProjectsTtl, force, _options.MinRefreshInterval);
+                projects = read.Value;
+            }
+            catch (CoolifyLookupException ex)
+            {
+                failure = ex;
+                break;
+            }
+
+            foreach (var project in projects)
+            {
+                if (missing.Count == 0 || failure != null)
+                    break;
+                if (!force && cache.ProjectEnvironments.TryGetValue(project.Uuid, out var entry) && entry.IsFresh(_time, _options.ProjectsTtl))
+                    continue; // already consulted above or holds none of the wanted ids
+                await ReadProjectAsync(project.Uuid, force);
+            }
+        }
+
+        if (missing.Count > 0 && failure != null)
+        {
+            throw new CoolifyLookupException(
+                $"{failure.Message} (while naming environment id(s) {string.Join(", ", missing)})",
+                failure.InstanceUrl, failure.RateLimited, failure.Attempts, failure.RetryAfter, failure)
+            { Retryable = failure.Retryable };
+        }
+
+        return names;
+    }
+
+    private async Task<List<CoolifyAppRecord>> FetchAppRecordsAsync(CoolifyInstance instance)
+    {
+        using var doc = await _api.GetJsonAsync(instance, "/api/v1/applications");
+        var records = new List<CoolifyAppRecord>();
+
+        foreach (var app in ArrayOf(doc.RootElement))
+        {
+            int? envId = app.TryGetProperty("environment_id", out var envIdProp) && envIdProp.TryGetInt32(out var id) ? id : null;
+            // Older Coolify (the Hetzner instance) still fills environment_name; 4.5 sends null.
+            var envName = app.TryGetProperty("environment_name", out var envNameProp) && envNameProp.ValueKind == JsonValueKind.String
+                ? envNameProp.GetString() ?? "" : "";
+
+            records.Add(new CoolifyAppRecord(
+                Str(app, "uuid"), Str(app, "name"), Str(app, "fqdn"),
+                Str(app, "git_repository"), Str(app, "git_branch"), envId, envName));
+        }
+
+        return records;
+    }
+
+    private async Task<List<CoolifyProjectRef>> FetchProjectRefsAsync(CoolifyInstance instance)
+    {
+        using var doc = await _api.GetJsonAsync(instance, "/api/v1/projects");
+        return ArrayOf(doc.RootElement)
+            .Select(p => new CoolifyProjectRef(Str(p, "uuid"), Str(p, "name")))
+            .Where(p => !string.IsNullOrEmpty(p.Uuid))
+            .ToList();
+    }
+
+    private async Task<Dictionary<int, string>> FetchProjectEnvironmentsAsync(CoolifyInstance instance, string projectUuid)
+    {
+        using var doc = await _api.GetJsonAsync(instance, $"/api/v1/projects/{Uri.EscapeDataString(projectUuid)}");
+        var map = new Dictionary<int, string>();
+
+        if (doc.RootElement.ValueKind == JsonValueKind.Object &&
+            doc.RootElement.TryGetProperty("environments", out var envs) && envs.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var env in envs.EnumerateArray())
+            {
+                if (env.TryGetProperty("id", out var idProp) && idProp.TryGetInt32(out var id) &&
+                    env.TryGetProperty("name", out var nameProp) && nameProp.GetString() is { Length: > 0 } name)
+                    map[id] = name;
+            }
         }
 
         return map;
+    }
+
+    private static IEnumerable<JsonElement> ArrayOf(JsonElement root)
+    {
+        if (root.ValueKind == JsonValueKind.Array)
+            return root.EnumerateArray().ToList();
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("data", out var data) && data.ValueKind == JsonValueKind.Array)
+            return data.EnumerateArray().ToList();
+        return Array.Empty<JsonElement>();
+    }
+
+    private static string Str(JsonElement element, string property)
+        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(property, out var prop) && prop.ValueKind == JsonValueKind.String
+            ? prop.GetString() ?? ""
+            : "";
+
+    private static CoolifyAppMatch BuildAppMatch(CoolifyAppRecord record, CoolifyInstance instance)
+        => new()
+        {
+            Uuid = record.Uuid,
+            Name = record.Name,
+            Fqdn = record.Fqdn,
+            WebhookUrl = $"{instance.Url}/api/v1/deploy?uuid={record.Uuid}",
+            InstanceUrl = instance.Url,
+            // Token and role come from coolify.json as read for this call, never from the cache.
+            Token = instance.Token,
+            InstanceRole = string.IsNullOrWhiteSpace(instance.Role) ? CoolifyInstanceRoles.Primary : instance.Role
+        };
+
+    internal sealed record CoolifyAppRecord(
+        string Uuid, string Name, string Fqdn, string GitRepository, string GitBranch, int? EnvironmentId, string EnvironmentName);
+
+    internal sealed record CoolifyProjectRef(string Uuid, string Name);
+
+    private sealed class InstanceCache
+    {
+        public readonly SingleFlightCache<List<CoolifyAppRecord>> Apps = new();
+        public readonly SingleFlightCache<List<CoolifyProjectRef>> Projects = new();
+        public readonly ConcurrentDictionary<string, SingleFlightCache<Dictionary<int, string>>> ProjectEnvironments = new();
     }
 
     /// <summary>
