@@ -160,14 +160,29 @@ internal sealed class MachineEnrollCommand(MachineSigner signer, IMachineHost ho
             Output.MarkupLine("Check the values below ([grey]Enter keeps the suggestion[/]). Nothing changes until you say yes to each step.");
             Output.WriteLine();
             var layout = Layout;
+            // A rerun continues the enrollment begun earlier: name and folder are
+            // fixed by what was already created, the rest defaults to last time.
+            var previous = Enrollment.Previous();
+            var registered = previous == null ? null : (await Signer.ListAsync()).SingleOrDefault(item => item.Name == previous.Name);
+            if (previous != null)
+            {
+                Output.MarkupLine($"Continuing the enrollment of [bold]{previous.Name.EscapeMarkup()}[/] in [bold]{previous.Folder.EscapeMarkup()}[/].");
+                Output.MarkupLine("[grey]To change the name or folder, run pks machine unenroll first.[/]");
+                settings.Name ??= previous.Name;
+                settings.Folder ??= previous.Folder;
+            }
             settings.Name ??= Output.Prompt(new TextPrompt<string>("Machine name:")
                 .DefaultValue(MachineRegistration.Sanitize(Environment.MachineName)));
-            settings.Label ??= Output.Prompt(new TextPrompt<string>("Label shown on your phone:").DefaultValue(settings.Name));
+            settings.Label ??= Output.Prompt(new TextPrompt<string>("Label shown on your phone:")
+                .DefaultValue(previous?.Label ?? registered?.Label ?? settings.Name));
             settings.Folder ??= Output.Prompt(new TextPrompt<string>($"Folder {MachineLayout.Account} can see:")
                 .DefaultValue(layout.DefaultFolder));
             if (!Environment.GetCommandLineArgs().Any(argument => argument == "--profiles" || argument.StartsWith("--profiles=")))
+            {
+                var last = previous?.Profiles ?? registered?.Profiles;
                 settings.Profiles = Output.Prompt(new TextPrompt<string>("Access (files, command, shell — comma-separated):")
-                    .DefaultValue(settings.Profiles));
+                    .DefaultValue(last is { Length: > 0 } ? string.Join(',', last) : settings.Profiles));
+            }
             Output.WriteLine();
         }
         return await ReviewAsync(await PlanAsync(() => Enrollment.EnrollAsync(settings.Name, settings.Label, settings.Folder, settings.Profiles)), settings.Yes, settings.DryRun);

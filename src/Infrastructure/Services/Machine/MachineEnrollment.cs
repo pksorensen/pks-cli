@@ -9,6 +9,10 @@ internal sealed class MachineManifest
     public required string Owner { get; init; }
     public required string Name { get; init; }
     public required string Folder { get; init; }
+    // What the owner typed last time, so a rerun suggests it again. Saved with
+    // the first applied step, long before the signer learns the label.
+    public string? Label { get; set; }
+    public string[]? Profiles { get; set; }
     public bool Joined { get; set; }
     public bool CreatedUser { get; set; }
     public bool CreatedFolder { get; set; }
@@ -60,6 +64,9 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
     // prompt for half a minute reads as a hang.
     public Action<string> Progress { get; set; } = _ => { };
 
+    // The manifest of an enrollment begun earlier, or null.
+    public MachineManifest? Previous() => Load();
+
     private MachineManifest? Load()
     {
         var text = host.Read(Layout.Manifest);
@@ -107,6 +114,8 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         Progress("Fetching the signer's CA key");
         var ca = await signer.GetCaAsync();
         var manifest = previous ?? new MachineManifest { Name = name, Folder = folder, Owner = signer.Owner, Signer = signer.Url };
+        manifest.Label = machine.Label;
+        manifest.Profiles = selected;
         var plan = new MachinePlan();
         void Add(string step, string before, string after, Func<Task> apply) =>
             plan.Steps.Add(new(step, before, after, async () =>

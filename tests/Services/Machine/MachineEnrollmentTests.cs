@@ -156,6 +156,9 @@ public class MachineEnrollmentTests
         Assert.Equal(new[] { "GET machines", "GET ca.pub", "PUT machines/lab", "GET ca.pub" }, _requests);
         Assert.Equal(Ca, host.Read(layout.Ca));
         Assert.Equal("pks.lab\n", host.Read(layout.Principals));
+        var saved = enrollment.Previous()!;
+        Assert.Equal("Laptop", saved.Label);
+        Assert.Equal(new[] { "files" }, saved.Profiles);
         Assert.Contains("Match User sa-agentics", host.Read(windows ? layout.Main : layout.DropIn));
         Assert.Equal(windows, host.Actions.Contains("firewall on"));
         Assert.Equal(!windows, host.Actions.Contains("create files"));
