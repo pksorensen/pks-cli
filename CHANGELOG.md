@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.30.0](https://github.com/pksorensen/pks-cli/compare/v7.29.0...v7.30.0) (2026-12-19)
+
+
+### Features
+
+* **machine:** enroll offers to install Tailscale ([c9f744e](https://github.com/pksorensen/pks-cli/commit/c9f744e9764e22eaa7f2cf7807e89e965c8c2777))
+
 ## [7.29.0](https://github.com/pksorensen/pks-cli/compare/v7.28.0...v7.29.0) (2026-12-19)
 
 
