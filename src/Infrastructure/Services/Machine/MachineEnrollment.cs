@@ -127,7 +127,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         {
             var install = state.Service == SshService.Missing;
             if (state.Firewall && !manifest.Firewall) throw new InvalidOperationException("Unmanaged firewall rule pks-machine-ssh already exists.");
-            if (install) Add("OpenSSH", "Missing", "Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0", host.InstallServerAsync);
+            if (install) Add("OpenSSH", "Missing", "dism /Online /Add-Capability /CapabilityName:OpenSSH.Server~~~~0.0.1.0", host.InstallServerAsync);
             if (install || !state.Firewall || state.DefaultFirewall)
                 Add("Firewall", state.DefaultFirewall ? "OpenSSH-Server-In-TCP" : "No scoped rule", "pks-machine-ssh: TCP 22 only on Tailscale (100.64.0.0/10)", async () =>
                 {
