@@ -46,9 +46,16 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     // A thrown PowerShell error arrives as a whole error record (position,
     // CategoryInfo, ...). Show its first line, which is the message itself.
+    // Started from PowerShell 7, powershell.exe (5.1) inherits pwsh's PSModulePath
+    // and autoloads pwsh's Microsoft.PowerShell.Security, which it cannot load:
+    // "The 'ConvertTo-SecureString' command was found in the module ... but the
+    // module could not be loaded". Reset it to Windows PowerShell's own modules.
+    private const string WindowsPowerShellModules =
+        @"$env:PSModulePath = $env:SystemRoot + '\System32\WindowsPowerShell\v1.0\Modules;' + $env:ProgramFiles + '\WindowsPowerShell\Modules';";
+
     private async Task<string> PowerShellAsync(string script)
     {
-        var result = await runner.RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {script}\"");
+        var result = await runner.RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {WindowsPowerShellModules} {script}\"");
         if (result.ExitCode == 0) return result.StandardOutput.Trim();
         var message = result.StandardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "powershell.exe failed";
         throw new InvalidOperationException(message.StartsWith("At line:") ? result.StandardError.Trim() : message);
