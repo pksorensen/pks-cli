@@ -209,7 +209,20 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public Task LogoutAsync() => RunAsync(TailscaleService.Executable(), "logout");
 
-    public Task InstallServerAsync() => PowerShellAsync("Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0");
+    // Add-WindowsCapability fetches OpenSSH Server from Windows Update: often 2–10
+    // minutes, and it says nothing while it works. Run it on the console so its
+    // own progress bar is visible, and say up front that the wait is normal.
+    public async Task InstallServerAsync()
+    {
+        AnsiConsole.MarkupLine("      [grey]Downloading OpenSSH Server from Windows Update. This usually takes 2–10 minutes; the progress bar below is Windows' own.[/]");
+        AnsiConsole.MarkupLine("      [grey]To check from another admin PowerShell: Get-WindowsCapability -Online -Name OpenSSH.Server*[/]");
+        var start = new ProcessStartInfo("powershell.exe")
+        {
+            ArgumentList = { "-NoProfile", "-Command", "$ErrorActionPreference='Stop'; Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0 | Format-List Online, RestartNeeded" }
+        };
+        if (await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None) != 0)
+            throw new InvalidOperationException("Installing OpenSSH Server failed. If Windows Update is blocked by policy, install it under Settings → System → Optional features, then run enroll again.");
+    }
     public Task StartServerAsync() => PowerShellAsync("Set-Service sshd -StartupType Automatic; Start-Service sshd");
 
     public Task ValidateAsync() => RunAsync(Layout.Windows ? Path.Combine(Environment.SystemDirectory, "OpenSSH", "sshd.exe") :
