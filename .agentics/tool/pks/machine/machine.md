@@ -53,7 +53,7 @@ The default `/srv/pks` is owned by root with mode `0755`; it cannot live in your
 
 In a terminal, enroll asks for the machine name, label, folder and access first (Enter keeps the suggestion), shows the plan, and then asks before each step. Saying no stops there; run enroll again to continue. `--yes` applies the whole plan without asking, and `--dry-run` only shows it. On Windows, upload to the root of the SFTP folder instead.
 
-Check the table before confirming. If Tailscale is not already running, follow the login URL. The CLI asks for `tag:pks-machine`; if the tailnet policy has no `tagOwners` entry for that tag, it joins as your user instead and says so. First registration creates the owner's CA. The CLI installs the public CA and principal `pks.<name>`, validates the configuration with `sshd -t` and restarts SSH. A failed validation rolls back the SSH files. Repeating the same enrollment shows any changes still needed.
+Check the table before confirming. If Tailscale is not already running, follow the login URL. The machine joins the tailnet as your user. First registration creates the owner's CA. The CLI installs the public CA and principal `pks.<name>`, validates the configuration with `sshd -t` and restarts SSH. A failed validation rolls back the SSH files. Repeating the same enrollment shows any changes still needed.
 
 `--dry-run` never applies a plan. Without a terminal both enrollment and removal only show the plan unless you pass `-y`.
 

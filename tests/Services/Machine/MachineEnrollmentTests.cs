@@ -98,7 +98,7 @@ public class MachineEnrollmentTests
     {
         var host = new FakeHost { Running = running };
         var plan = await (await EnrollmentAsync(host)).EnrollAsync("lab", null, null, "files");
-        Assert.Equal(!running, plan.Steps.Any(step => step.Change.StartsWith("tailscale up --advertise-tags=tag:pks-machine")));
+        Assert.Equal(!running, plan.Steps.Any(step => step.Change.StartsWith("tailscale up")));
         Assert.Equal(new[] { "GET machines", "GET ca.pub" }, _requests);
         Assert.Empty(host.Actions);
     }

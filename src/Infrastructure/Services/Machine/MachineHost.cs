@@ -163,14 +163,11 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public async Task JoinAsync()
     {
-        // Tagging needs a tagOwners entry for tag:pks-machine in the tailnet policy. A
-        // tailnet without one refuses the tag outright, so fall back to joining as the
-        // signed-in user rather than leaving the machine off the tailnet.
-        if (await UpAsync("--advertise-tags=tag:pks-machine") != 0)
-        {
-            AnsiConsole.MarkupLine("[yellow]tag:pks-machine was refused (no tagOwners entry in the tailnet policy?). Joining without the tag.[/]");
-            await UpAsync(null);
-        }
+        // No --advertise-tags: a tailnet without a tagOwners entry for the tag does
+        // not fail the command, it fails the browser login ("requested tags are
+        // invalid or not permitted"), so the user is stuck with no way forward.
+        // The machine joins as the signed-in user.
+        await UpAsync(null);
         if (!(await TailnetAsync()).Running) throw new InvalidOperationException("tailscale up failed.");
     }
 

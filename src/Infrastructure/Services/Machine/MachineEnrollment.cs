@@ -127,7 +127,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         if (!tailnet.Installed)
             Add("Tailscale install", "Missing", Layout.Windows ? "winget install --id Tailscale.Tailscale --exact (fallback: signed installer from pkgs.tailscale.com)" : LinuxTailscaleInstall, host.InstallTailscaleAsync);
         if (!tailnet.Running)
-            Add("Tailscale", tailnet.BackendState, "tailscale up --advertise-tags=tag:pks-machine", async () =>
+            Add("Tailscale", tailnet.BackendState, "tailscale up (sign in in the browser)", async () =>
             {
                 await host.JoinAsync();
                 manifest.Joined = true;
