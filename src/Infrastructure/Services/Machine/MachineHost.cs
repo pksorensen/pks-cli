@@ -57,8 +57,12 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
     {
         var result = await runner.RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {WindowsPowerShellModules} {script}\"");
         if (result.ExitCode == 0) return result.StandardOutput.Trim();
-        var message = result.StandardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "powershell.exe failed";
-        throw new InvalidOperationException(message.StartsWith("At line:") ? result.StandardError.Trim() : message);
+        // PowerShell wraps a long message over several lines, so keep every line
+        // up to where the error record's position block starts.
+        var lines = result.StandardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
+            .TakeWhile(line => !line.StartsWith("At line:") && !line.StartsWith("+ "))
+            .ToArray();
+        throw new InvalidOperationException(lines.Length > 0 ? string.Join(" ", lines) : result.StandardError.Trim() is { Length: > 0 } all ? all : "powershell.exe failed");
     }
 
     public async Task CheckAdminAsync()
@@ -180,7 +184,12 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
             // setting and refuses a plain `up` until it is mentioned or reset.
             // Only reached when the machine is not on the tailnet, so --reset
             // drops nothing that is in use.
-            AnsiConsole.MarkupLine("[yellow]tailscale up refused the earlier settings; retrying with --reset.[/]");
+            // --reset also drops other non-default settings (exit node, routes,
+            // Tailscale SSH), so it is the owner's call, not ours.
+            AnsiConsole.MarkupLine("[yellow]tailscale up refused the settings already stored on this machine (see the message above).[/]");
+            if (!AnsiConsole.Profile.Capabilities.Interactive || Console.IsInputRedirected ||
+                !AnsiConsole.Confirm("Reset Tailscale's settings to defaults with [cyan]tailscale up --reset[/]? This also clears any exit node, routes or Tailscale SSH set here.", defaultValue: false))
+                throw new InvalidOperationException("Tailscale is not up. Run 'tailscale up' yourself with the flags it asks for (or --reset), then run enroll again.");
             await UpAsync("--reset");
         }
         if (!(await TailnetAsync()).Running) throw new InvalidOperationException("tailscale up failed.");
