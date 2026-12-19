@@ -9,6 +9,8 @@ author: Poul Kjeldager
 component: pks
 usage: "pks github runner <command> [options]"
 examples:
+  - command: "pks github runner init"
+    description: "Check Docker and the devcontainer CLI, sign in, and pick repositories"
   - command: "pks github runner register owner/repo"
     description: "Register a repository for the daemon to poll"
   - command: "pks github runner list"
@@ -25,6 +27,7 @@ examples:
 
 The runner is a foreground daemon plus a small local registration store. Registrations name the repositories to poll and the labels to claim jobs under; the daemon polls GitHub for queued workflow jobs on those repositories and builds a container through the `devcontainer` CLI for each one. Nothing is installed into the repository, and no runner service is left behind — when you stop the daemon, the machine stops taking work.
 
+- **Setup.** `init` checks Docker and the `devcontainer` CLI, signs you in, and lets you switch the repositories you can serve on and off in the terminal.
 - **Registration commands.** `register`, `unregister`, `list`, and `prune` operate purely on the local store, with no long-running process.
 - **Daemon commands.** `start` runs the daemon; `status` and `stop` inspect and signal it.
 - **Default label.** New registrations claim jobs labelled `devcontainer-runner` unless `--labels` says otherwise.
@@ -48,7 +51,7 @@ Registration is the gate. `pks github runner register owner/repo` refuses to sto
 
 ## Commands
 
-`register` · `unregister` · `list` · `start` · `status` · `stop` · `prune`
+`init` · `register` · `unregister` · `list` · `start` · `status` · `stop` · `prune`
 
 Every argument, flag, and default is listed on the [pks github reference](/tools/pks/github/reference).
 
@@ -67,6 +70,7 @@ No environment variables configure this group. The GitHub App client ID, app slu
 
 ## Next steps
 
+- [Turn your own machine into a runner](/tools/pks/github/runner/init) — install, `init`, `start`, and WSL2 on Windows
 - [Register a repository with the runner](/tools/pks/github/runner/register) — permission checks, labels, and duplicate handling
 - [Run the runner daemon](/tools/pks/github/runner/start) — pre-flight checks, concurrency, logs, and shutdown
 - [Authenticate pks with GitHub](/tools/pks/github/init) — the credential every runner command depends on

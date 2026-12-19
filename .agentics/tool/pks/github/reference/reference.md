@@ -33,6 +33,7 @@ pks github <command> [options]
 ```text
 init [repoUrl]           Authenticate with GitHub, optionally granting app access to a repo
 status                   Report whether a valid GitHub token is stored
+runner init              Check the machine, sign in, and switch repositories on and off
 runner register <REPO>   Register a repository for the runner daemon to poll
 runner unregister <REPO> Remove a repository's runner registration
 runner list              List all stored runner registrations
@@ -91,6 +92,21 @@ Reports whether pks holds a valid GitHub token, which determines whether the run
 | `-v`, `--verbose` | `false` | Add a table with token type, scopes, created and expiry dates, and validity. |
 
 Verbose output distinguishes a personal access token from an OAuth token by the `ghp_` prefix.
+
+## runner init
+
+Checks that Docker answers and that the `devcontainer` CLI is on `PATH`, and offers to install the CLI with `npm` when it is missing. Then it runs the device-code login if needed and lists the repositories the identity can reach. It uses the GitHub App's installations, or `/user/repos` for a personal access token. It offers the repositories where you are admin, that are not archived, and that have `.devcontainer/devcontainer.json` or `.devcontainer.json`. A multi-select picker, with the enabled registrations pre-ticked, writes the result. A new selection is registered with the default label. A deselected registration is set to `enabled: false` and is not deleted. A registration whose repository was not offered is left unchanged. On native Windows it warns that the runner needs WSL2.
+
+| Flag | Default | Description |
+|---|---|---|
+| `--enable <REPO>` | — | Switch `owner/repo` on without the picker. Repeatable. |
+| `--disable <REPO>` | — | Switch `owner/repo` off without the picker. Repeatable. |
+| `--all` | `false` | Also offer repositories without a devcontainer definition. |
+| `--labels <LABELS>` | `devcontainer-runner` | Labels for newly added registrations. |
+| `-y`, `--yes` | `false` | Install the devcontainer CLI with npm without asking. |
+| `--skip-checks` | `false` | Skip the Docker and devcontainer CLI checks. |
+
+Exit code 1 when the machine is not ready (Docker or the CLI is missing), when login fails, or when `--enable` names a repository that is not offered. Without an interactive terminal and without `--enable`/`--disable`, it prints the table and changes nothing.
 
 ## runner register
 

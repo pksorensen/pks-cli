@@ -1016,6 +1016,12 @@ app.Configure(config =>
         {
             runner.SetDescription("Manage devcontainer-based GitHub Actions runners");
 
+            runner.AddCommand<RunnerInitCommand>("init")
+                .WithDescription("Check Docker and the devcontainer CLI, sign in, and pick the repositories this machine runs jobs for")
+                .WithExample(new[] { "github", "runner", "init" })
+                .WithExample(new[] { "github", "runner", "init", "--enable", "owner/repo" })
+                .WithExample(new[] { "github", "runner", "init", "--all" });
+
             runner.AddCommand<RunnerRegisterCommand>("register")
                 .WithDescription("Register a repository for devcontainer-based runner")
                 .WithExample(new[] { "github", "runner", "register", "owner/repo" })
