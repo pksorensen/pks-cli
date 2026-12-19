@@ -23,7 +23,7 @@ examples:
 
 `pks machine` lets you approve access to a computer on your phone. Enroll **on the destination**. Connect and copy **from another computer on the same tailnet**. The default `files` profile allows file transfer, not a shell.
 
-Install [Tailscale](https://tailscale.com/download) on both computers and the OpenSSH client on the connecting computer. Set up phone approval in pks-agent-consent. Sign in with `pks agentics init` as the user who runs each command. The CLI uses that access token first, then `PKS_SIGNER_TOKEN`. If the token has no usable `preferred_username`, add `--owner alice`. The signer defaults to `https://signer.agentics.dk`; use `PKS_SIGNER_URL` or `--signer` only for a trusted signer.
+Install [Tailscale](https://tailscale.com/download) on the connecting computer, plus the OpenSSH client. On the machine you enroll, `pks machine enroll` offers to install Tailscale if it is missing: the plan shows the exact command and nothing runs until you answer yes. On Windows it uses `winget install --id Tailscale.Tailscale --exact`, falling back to the installer from pkgs.tailscale.com, which it runs only if the file is validly signed by Tailscale Inc. On Linux it runs `curl -fsSL https://tailscale.com/install.sh | sh`. Set up phone approval in pks-agent-consent. Sign in with `pks agentics init` as the user who runs each command. The CLI uses that access token first, then `PKS_SIGNER_TOKEN`. If the token has no usable `preferred_username`, add `--owner alice`. The signer defaults to `https://signer.agentics.dk`; use `PKS_SIGNER_URL` or `--signer` only for a trusted signer.
 
 ## 1. Enroll the destination
 
@@ -51,7 +51,7 @@ sudo pks machine enroll
 
 The default `/srv/pks` is owned by root with mode `0755`. Upload to `/files` inside the files-only chroot, which is `/srv/pks/files` on the host. Set `--folder` to use another absolute path. On Windows, upload to the root of the SFTP folder instead.
 
-Check the table before confirming. If Tailscale is not already running, follow the login URL and authorize `tag:pks-machine`. First registration creates the owner's CA. The CLI installs the public CA and principal `pks.<name>`, validates the configuration with `sshd -t` and restarts SSH. A failed validation rolls back the SSH files. Repeating the same enrollment shows any changes still needed.
+Check the table before confirming. If Tailscale is not already running, follow the login URL. The CLI asks for `tag:pks-machine`; if the tailnet policy has no `tagOwners` entry for that tag, it joins as your user instead and says so. First registration creates the owner's CA. The CLI installs the public CA and principal `pks.<name>`, validates the configuration with `sshd -t` and restarts SSH. A failed validation rolls back the SSH files. Repeating the same enrollment shows any changes still needed.
 
 `--dry-run` never applies a plan. Without a terminal both enrollment and removal only show the plan unless you pass `-y`.
 

@@ -64,6 +64,8 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
             throw new ArgumentException("Use an absolute, dedicated --folder without special characters or relative segments.");
     }
 
+    internal const string LinuxTailscaleInstall = "curl -fsSL https://tailscale.com/install.sh | sh";
+
     public async Task<MachinePlan> EnrollAsync(string? name, string? label, string? folder, string profiles)
     {
         await host.CheckAdminAsync();
@@ -92,6 +94,8 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
                 host.Write(Layout.Manifest, manifest.Serialize());
             }));
 
+        if (!tailnet.Installed)
+            Add("Tailscale install", "Missing", Layout.Windows ? "winget install --id Tailscale.Tailscale --exact (fallback: signed installer from pkgs.tailscale.com)" : LinuxTailscaleInstall, host.InstallTailscaleAsync);
         if (!tailnet.Running)
             Add("Tailscale", tailnet.BackendState, "tailscale up --advertise-tags=tag:pks-machine", async () =>
             {

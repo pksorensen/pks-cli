@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using Spectre.Console;
 using System.Security.Principal;
 using System.Text;
 using PKS.Infrastructure.Services.Runner;
@@ -18,6 +19,7 @@ internal interface IMachineHost
     string? Read(string path);
     void Write(string path, string? text);
     Task JoinAsync();
+    Task InstallTailscaleAsync();
     Task LogoutAsync();
     Task InstallServerAsync();
     Task StartServerAsync();
@@ -147,12 +149,65 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public async Task JoinAsync()
     {
-        var start = new ProcessStartInfo("tailscale") { ArgumentList = { "up", "--advertise-tags=tag:pks-machine" } };
-        if (await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None) != 0 || !(await TailnetAsync()).Running)
-            throw new InvalidOperationException("tailscale up failed.");
+        // Tagging needs a tagOwners entry for tag:pks-machine in the tailnet policy. A
+        // tailnet without one refuses the tag outright, so fall back to joining as the
+        // signed-in user rather than leaving the machine off the tailnet.
+        if (await UpAsync("--advertise-tags=tag:pks-machine") != 0)
+        {
+            AnsiConsole.MarkupLine("[yellow]tag:pks-machine was refused (no tagOwners entry in the tailnet policy?). Joining without the tag.[/]");
+            await UpAsync(null);
+        }
+        if (!(await TailnetAsync()).Running) throw new InvalidOperationException("tailscale up failed.");
     }
 
-    public Task LogoutAsync() => RunAsync("tailscale", "logout");
+    private static Task<int> UpAsync(string? tags)
+    {
+        var start = new ProcessStartInfo(TailscaleService.Executable()) { ArgumentList = { "up" } };
+        if (tags != null) start.ArgumentList.Add(tags);
+        return ProcessRunner.RunInteractiveAsync(start, CancellationToken.None);
+    }
+
+    /// <summary>
+    /// Installs Tailscale on Windows from a source whose integrity is checked: winget
+    /// (which verifies the package hash) when present, otherwise the official installer
+    /// from pkgs.tailscale.com, run only if its Authenticode signature is valid and issued
+    /// to Tailscale Inc. Never a piped script.
+    /// </summary>
+    public async Task InstallTailscaleAsync()
+    {
+        if (!Layout.Windows)
+        {
+            // Tailscale's own installer: it picks the distro's signed package repository.
+            var linux = new ProcessStartInfo("sh") { ArgumentList = { "-c", MachineEnrollment.LinuxTailscaleInstall } };
+            if (await ProcessRunner.RunInteractiveAsync(linux, CancellationToken.None) != 0)
+                throw new InvalidOperationException("Tailscale installation failed.");
+            return;
+        }
+        var winget = await runner.RunAsync("powershell.exe", "-NoProfile -NonInteractive -Command \"if (Get-Command winget -ErrorAction SilentlyContinue) { 'yes' }\"");
+        if (winget.StandardOutput.Trim() == "yes")
+        {
+            var start = new ProcessStartInfo("winget")
+            {
+                ArgumentList = { "install", "--id", "Tailscale.Tailscale", "--exact", "--source", "winget", "--silent",
+                    "--accept-package-agreements", "--accept-source-agreements", "--disable-interactivity" }
+            };
+            if (await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None) == 0 && File.Exists(TailscaleService.Executable()) && TailscaleService.Executable() != "tailscale")
+                return;
+            AnsiConsole.MarkupLine("[yellow]winget did not install Tailscale; using the signed installer from pkgs.tailscale.com.[/]");
+        }
+        await PowerShellAsync(
+            "$f = Join-Path $env:TEMP ('tailscale-setup-' + [guid]::NewGuid() + '.exe'); " +
+            "try { Invoke-WebRequest -UseBasicParsing -Uri 'https://pkgs.tailscale.com/stable/tailscale-setup-latest.exe' -OutFile $f; " +
+            "$sig = Get-AuthenticodeSignature $f; " +
+            "if ($sig.Status -ne 'Valid' -or $sig.SignerCertificate.Subject -notlike '*O=*Tailscale Inc*') { throw ('Refusing installer: signature ' + $sig.Status + ' ' + $sig.SignerCertificate.Subject) }; " +
+            "$p = Start-Process -FilePath $f -ArgumentList '/quiet','/norestart' -Wait -PassThru; " +
+            "if ($p.ExitCode -ne 0 -and $p.ExitCode -ne 3010) { throw ('Tailscale installer exit ' + $p.ExitCode) } } " +
+            "finally { Remove-Item -Force -ErrorAction SilentlyContinue $f }");
+        for (var i = 0; i < 30 && !File.Exists(TailscaleService.Executable()); i++) await Task.Delay(1000);
+        if (TailscaleService.Executable() == "tailscale") throw new InvalidOperationException("Tailscale was installed but tailscale.exe was not found.");
+    }
+
+    public Task LogoutAsync() => RunAsync(TailscaleService.Executable(), "logout");
 
     public Task InstallServerAsync() => PowerShellAsync("Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0");
     public Task StartServerAsync() => PowerShellAsync("Set-Service sshd -StartupType Automatic; Start-Service sshd");

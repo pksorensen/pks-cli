@@ -104,16 +104,27 @@ public class MachineEnrollmentTests
     }
 
     [Fact]
-    public async Task Missing_Tailscale_stops_before_signer_or_changes()
+    public async Task Missing_Tailscale_on_Linux_plans_the_install_command_without_changing_anything()
     {
         var runner = new Mock<IProcessRunner>();
         runner.Setup(instance => instance.RunAsync("tailscale", "status --json", null, default)).ThrowsAsync(new Win32Exception(2));
         var host = new FakeHost { Runner = runner.Object };
-        var enrollment = await EnrollmentAsync(host);
-        var error = await Assert.ThrowsAsync<InvalidOperationException>(() => enrollment.EnrollAsync("lab", null, null, "files"));
-        Assert.Contains("tailscale.com/download", error.Message);
-        Assert.Empty(_requests);
+        var plan = await (await EnrollmentAsync(host)).EnrollAsync("lab", null, null, "files");
+        Assert.Contains(plan.Steps, step => step.Step == "Tailscale install" && step.Change == MachineEnrollment.LinuxTailscaleInstall);
+        Assert.Contains(plan.Steps, step => step.Step == "Tailscale");
         Assert.Empty(host.Actions);
+    }
+
+    [Fact]
+    public async Task Missing_Tailscale_on_Windows_plans_install_then_login_and_applies_both()
+    {
+        var host = new FakeHost(windows: true) { Installed = false, Running = false };
+        var plan = await (await EnrollmentAsync(host)).EnrollAsync("lab", null, "C:\\pks", "files");
+        var steps = plan.Steps.Select(step => step.Step).ToList();
+        Assert.True(steps.IndexOf("Tailscale install") >= 0 && steps.IndexOf("Tailscale install") < steps.IndexOf("Tailscale"));
+        Assert.Empty(host.Actions);
+        foreach (var step in plan.Steps.Where(step => step.Step.StartsWith("Tailscale"))) await step.Run();
+        Assert.Equal(new[] { "install tailscale", "join" }, host.Actions.Where(a => !a.StartsWith("write ")).ToArray());
     }
 
     [Theory]
@@ -259,12 +270,13 @@ public class MachineEnrollmentTests
         public Dictionary<string, string> Files { get; } = new() { [new MachineLayout(windows).Main] = windows ? "Port 22\r\nMatch Group administrators\r\n" : Main };
         public List<string> Actions { get; } = [];
         public bool Running { get; set; } = true;
+        public bool Installed { get; set; } = true;
         public SshService Service { get; init; } = SshService.Running;
         public bool Invalid { get; init; }
         public bool Nonempty { get; init; }
         public IProcessRunner? Runner { get; init; }
         public Task CheckAdminAsync() => Task.CompletedTask;
-        public Task<TailnetStatus> TailnetAsync() => Runner == null ? Task.FromResult(new TailnetStatus(Running ? "Running" : "NeedsLogin", null, null)) : TailscaleService.ReadStatusAsync(Runner);
+        public Task<TailnetStatus> TailnetAsync() => Runner == null ? Task.FromResult(new TailnetStatus(!Installed ? TailnetStatus.NotInstalled : Running ? "Running" : "NeedsLogin", null, null)) : TailscaleService.ReadStatusAsync(Runner);
         public Task<MachineState> InspectAsync(string folder) => Task.FromResult(new MachineState(Service,
             Actions.Contains("create user"), Actions.Contains("create folder"), Actions.Contains("create files"), Actions.Contains("firewall on"), false, Actions.Contains("grant")));
         public string? Read(string path) => Files.GetValueOrDefault(path);
@@ -277,6 +289,7 @@ public class MachineEnrollmentTests
 
         private Task Log(string action) { Actions.Add(action); return Task.CompletedTask; }
         public Task JoinAsync() { Running = true; return Log("join"); }
+        public Task InstallTailscaleAsync() { Installed = true; return Log("install tailscale"); }
         public Task LogoutAsync() => Log("logout");
         public Task InstallServerAsync() => Log("install");
         public Task StartServerAsync() => Log("start");

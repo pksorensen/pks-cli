@@ -15,11 +15,14 @@ internal sealed record TailnetDevice(string HostName, string? DNSName, bool Onli
 
 internal sealed record TailnetStatus(string BackendState, TailnetDevice? Self, Dictionary<string, TailnetDevice>? Peer)
 {
+    public const string NotInstalled = "NotInstalled";
     public bool Running => BackendState == "Running";
+    public bool Installed => BackendState != NotInstalled;
     public IEnumerable<TailnetDevice> Devices => (Peer?.Values.AsEnumerable() ?? []).Concat(Self == null ? [] : [Self]);
 
     public string Resolve(string name)
     {
+        if (!Installed) throw new InvalidOperationException("Install Tailscale first: https://tailscale.com/download");
         if (!Running) throw new InvalidOperationException("Tailscale is not running. Run 'tailscale up' first.");
         var devices = Devices.Where(device => device.Matches(name)).ToArray();
         if (devices.Length != 1) throw new InvalidOperationException($"Expected exactly one Tailscale device named '{name}', found {devices.Length}.");

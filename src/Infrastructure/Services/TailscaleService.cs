@@ -35,20 +35,36 @@ public interface ITailscaleService
 
 public class TailscaleService : ITailscaleService
 {
+    /// <summary>
+    /// The tailscale CLI. The Windows installer puts it on PATH only for shells started
+    /// after the install, so a process that just installed it must find it by location.
+    /// </summary>
+    internal static string Executable()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var installed = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFiles), "Tailscale", "tailscale.exe");
+            if (File.Exists(installed)) return installed;
+        }
+        return "tailscale";
+    }
+
+    /// <summary>Reads <c>tailscale status</c>; a missing CLI is reported as <see cref="TailnetStatus.NotInstalled"/>.</summary>
     internal static async Task<TailnetStatus> ReadStatusAsync(IProcessRunner runner, CancellationToken ct = default)
     {
+        ProcessResult result;
         try
         {
-            var result = await runner.RunAsync("tailscale", "status --json", cancellationToken: ct);
-            if (string.IsNullOrWhiteSpace(result.StandardOutput))
-                throw new InvalidOperationException($"tailscale status failed: {result.StandardError}");
-            return JsonSerializer.Deserialize<TailnetStatus>(result.StandardOutput)
-                ?? throw new InvalidDataException("Invalid tailscale status.");
+            result = await runner.RunAsync(Executable(), "status --json", cancellationToken: ct);
         }
         catch (Win32Exception ex) when (ex.NativeErrorCode == 2)
         {
-            throw new InvalidOperationException("Install Tailscale first: https://tailscale.com/download", ex);
+            return new TailnetStatus(TailnetStatus.NotInstalled, null, null);
         }
+        if (string.IsNullOrWhiteSpace(result.StandardOutput))
+            throw new InvalidOperationException($"tailscale status failed: {result.StandardError}");
+        return JsonSerializer.Deserialize<TailnetStatus>(result.StandardOutput)
+            ?? throw new InvalidDataException("Invalid tailscale status.");
     }
 
     private const string StorageKey = "tailscale.auth.credentials";
