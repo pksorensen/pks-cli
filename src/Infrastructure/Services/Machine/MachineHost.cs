@@ -167,7 +167,15 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
         // not fail the command, it fails the browser login ("requested tags are
         // invalid or not permitted"), so the user is stuck with no way forward.
         // The machine joins as the signed-in user.
-        await UpAsync(null);
+        if (await UpAsync(null) != 0)
+        {
+            // Earlier pks versions asked for the tag; Tailscale keeps that as a
+            // setting and refuses a plain `up` until it is mentioned or reset.
+            // Only reached when the machine is not on the tailnet, so --reset
+            // drops nothing that is in use.
+            AnsiConsole.MarkupLine("[yellow]tailscale up refused the earlier settings; retrying with --reset.[/]");
+            await UpAsync("--reset");
+        }
         if (!(await TailnetAsync()).Running) throw new InvalidOperationException("tailscale up failed.");
     }
 
