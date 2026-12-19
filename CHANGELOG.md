@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.32.0](https://github.com/pksorensen/pks-cli/compare/v7.31.2...v7.32.0) (2026-12-19)
+
+
+### Features
+
+* **machine:** a rerun of enroll continues with last time's values ([f78aadb](https://github.com/pksorensen/pks-cli/commit/f78aadb587a6dfad5f2ef869be152d63ae1dbfd0))
+
 ## [7.31.2](https://github.com/pksorensen/pks-cli/compare/v7.31.1...v7.31.2) (2026-12-19)
 
 
