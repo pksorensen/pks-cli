@@ -49,6 +49,18 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.33.0](https://github.com/pksorensen/pks-cli/compare/v7.32.2...v7.33.0) (2026-12-19)
+
+
+### Features
+
+* **runner:** init on Windows sets up WSL2 with a chosen engine and continues inside it ([9917c1c](https://github.com/pksorensen/pks-cli/commit/9917c1c54dca0b4cecbb4642228d95402023fec8))
+
+
+### Bug Fixes
+
+* **machine:** keep wrapped PowerShell messages whole; ask before tailscale up --reset ([11d116a](https://github.com/pksorensen/pks-cli/commit/11d116a625cecff9ebbb49d76dd6fecb6afe794e))
+
 ## [7.32.2](https://github.com/pksorensen/pks-cli/compare/v7.32.1...v7.32.2) (2026-12-19)
 
 
