@@ -61,6 +61,10 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
         [Description("Install the devcontainer CLI with npm without asking, if it is missing")]
         public bool Yes { get; set; }
 
+        [CommandOption("--engine <ENGINE>")]
+        [Description("Windows: container engine for the WSL runner — engine (Docker Engine in WSL, default), podman, desktop")]
+        public string? Engine { get; set; }
+
         [CommandOption("--skip-checks")]
         [Description("Skip the Docker and devcontainer CLI checks")]
         public bool SkipChecks { get; set; }
@@ -72,6 +76,11 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
     public async Task<int> ExecuteAsync(Settings settings)
     {
         DisplayBanner("Init");
+
+        // The runner cannot run on Windows itself, so on Windows init prepares WSL2 and
+        // continues inside it with the same arguments.
+        if (OperatingSystem.IsWindows() && !settings.SkipChecks)
+            return await WindowsAsync(settings);
 
         // ── 1. Machine ───────────────────────────────────────────────────────
         var machineReady = settings.SkipChecks || await CheckMachineAsync(settings);
@@ -183,6 +192,134 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
         Console.MarkupLine("  Start taking jobs:  [cyan]pks github runner start[/]");
         Console.MarkupLine("  Workflows pick this machine with:  [cyan]runs-on: [[self-hosted, devcontainer-runner]][/]");
         return 0;
+    }
+
+    // ── Windows: WSL2 ────────────────────────────────────────────────────────
+
+    private async Task<int> WindowsAsync(Settings settings)
+    {
+        Console.MarkupLine("[bold]Machine[/] [dim](Windows — the runner lives in WSL2, Ubuntu)[/]");
+        var setup = new WslSetup(new WslShell());
+        var state = await Console.Status().Spinner(Spinner.Known.Dots).StartAsync("Inspecting WSL…", _ => setup.InspectAsync());
+        var interactive = Console.Profile.Capabilities.Interactive && !System.Console.IsInputRedirected;
+
+        if (!state.Ready)
+        {
+            ContainerEngine engine;
+            if (settings.Engine is { } chosen)
+            {
+                engine = chosen.ToLowerInvariant() switch
+                {
+                    "engine" or "docker" => ContainerEngine.Engine,
+                    "podman" => ContainerEngine.Podman,
+                    "desktop" or "docker-desktop" => ContainerEngine.DockerDesktop,
+                    _ => (ContainerEngine)(-1),
+                };
+                if (!Enum.IsDefined(engine))
+                {
+                    DisplayError($"--engine must be engine, podman or desktop (not '{chosen}').");
+                    return 1;
+                }
+            }
+            else if (state.Docker || !interactive)
+                engine = ContainerEngine.Engine;
+            else
+                engine = Console.Prompt(new SelectionPrompt<ContainerEngine>()
+                    .Title("Which container engine should the runner use?")
+                    .UseConverter(e => e switch
+                    {
+                        ContainerEngine.Engine => "Docker Engine in WSL2 [green](recommended — free, no Docker Desktop)[/]",
+                        ContainerEngine.Podman => "Podman in WSL2 [yellow](experimental — through its docker-compatible CLI)[/]",
+                        _ => "Docker Desktop [dim](its WSL integration; needs a licence in larger companies)[/]",
+                    })
+                    .AddChoices(ContainerEngine.Engine, ContainerEngine.Podman, ContainerEngine.DockerDesktop));
+
+            var plan = setup.Plan(state, engine);
+            if (plan.Steps.Count == 0)
+            {
+                // Everything init knows how to install is there, yet the probe says not ready.
+                DisplayError(NotReady(state, engine));
+                return 1;
+            }
+            var table = new Table().Border(TableBorder.Rounded).AddColumn("#").AddColumn("Step").AddColumn("Current").AddColumn("Change");
+            for (var i = 0; i < plan.Steps.Count; i++)
+                table.AddRow((i + 1).ToString(), plan.Steps[i].Step.EscapeMarkup(), plan.Steps[i].Current.EscapeMarkup(), plan.Steps[i].Change.EscapeMarkup());
+            Console.Write(table);
+
+            if (!settings.Yes && !interactive)
+            {
+                DisplayInfo("No changes applied. Run in a terminal, or pass --yes.");
+                return 1;
+            }
+            if (!settings.Yes && !Console.Confirm("Go through the steps? Each one asks before it runs, and saying no stops there.", defaultValue: true))
+                return 0;
+            try
+            {
+                var total = plan.Steps.Count;
+                var finished = await plan.ApplyAsync(
+                    (index, step) =>
+                    {
+                        Console.MarkupLine($"[bold][[{index + 1}/{total}]][/] {step.Step.EscapeMarkup()}: {step.Change.EscapeMarkup()}");
+                        return settings.Yes || Console.Confirm("      Run this step?", defaultValue: true);
+                    },
+                    (step, took) => Console.MarkupLine($"      [green]✓[/] {step.Step.EscapeMarkup()} [grey]({took.TotalSeconds:0.0}s)[/]"));
+                if (!finished)
+                {
+                    DisplayWarning("Stopped. Steps already run stay in place; run 'pks github runner init' again to continue.");
+                    return 0;
+                }
+            }
+            catch (WslSetupPausedException paused)
+            {
+                DisplayWarning(paused.Message);
+                return 0;
+            }
+            catch (InvalidOperationException failed)
+            {
+                DisplayError(failed.Message);
+                return 1;
+            }
+
+            // The daemon may still be starting after the distro restarted.
+            state = await Console.Status().Spinner(Spinner.Known.Dots).StartAsync($"Checking {setup.Distro}…", async _ =>
+            {
+                var current = await setup.InspectAsync();
+                for (var attempt = 0; attempt < 5 && !current.Ready; attempt++)
+                {
+                    await Task.Delay(TimeSpan.FromSeconds(3));
+                    current = await setup.InspectAsync();
+                }
+                return current;
+            });
+            if (!state.Ready)
+            {
+                DisplayError(NotReady(state, engine));
+                return 1;
+            }
+        }
+
+        DisplaySuccess($"{setup.Distro} in WSL has a container engine, the devcontainer CLI and pks — continuing there.");
+        Console.WriteLine();
+        var exit = await setup.HandOffAsync(Environment.GetCommandLineArgs().Skip(1));
+        Console.MarkupLine($"[dim]On Windows, 'pks github runner start' (and the other runner commands) run inside {setup.Distro.EscapeMarkup()} for you.[/]");
+        return exit;
+    }
+
+    private static string NotReady(WslState state, ContainerEngine engine)
+    {
+        var missing = new List<string>();
+        if (!state.Docker)
+            missing.Add(engine switch
+            {
+                ContainerEngine.Podman => "'docker info' fails — is podman-docker installed (sudo apt-get install podman-docker)?",
+                ContainerEngine.DockerDesktop => "Docker Desktop does not answer in the distro — start it and turn on its WSL integration",
+                _ => state.Dockerd
+                    ? "Docker Engine is installed but 'docker info' fails — try 'sudo systemctl start docker' inside the distro, and check you are in the docker group"
+                    : "no Docker Engine",
+            });
+        if (!state.Devcontainer) missing.Add("no devcontainer CLI");
+        if (!state.Pks) missing.Add("no pks");
+        return $"{state.DistroName} is not ready yet: {string.Join("; ", missing)}. Fix it, then run 'pks github runner init' again.";
     }
 
     // ── Machine checks ───────────────────────────────────────────────────────

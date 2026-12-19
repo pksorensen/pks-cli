@@ -2644,6 +2644,25 @@ if (filteredArgs.Length >= 1 && filteredArgs[0].Equals("agent", StringComparison
 
 PKS.Commands.Codex.CodexCommand.CurrentArgv = filteredArgs;
 
+// On Windows the runner lives in WSL2 (set up by `github runner init`), so every other
+// `github runner` command runs there too — a runner started natively would not work.
+if (OperatingSystem.IsWindows() && filteredArgs.Length >= 3
+    && filteredArgs[0].Equals("github", StringComparison.OrdinalIgnoreCase)
+    && filteredArgs[1].Equals("runner", StringComparison.OrdinalIgnoreCase)
+    && !filteredArgs[2].StartsWith('-')
+    && !filteredArgs[2].Equals("init", StringComparison.OrdinalIgnoreCase)
+    && !filteredArgs.Any(a => a is "-h" or "--help"))
+{
+    var wsl = new PKS.Infrastructure.Services.Runner.WslSetup(new PKS.Infrastructure.Services.Runner.WslShell());
+    var wslState = await wsl.InspectAsync();
+    if (!wslState.Ready)
+    {
+        Console.Error.WriteLine("The runner runs inside WSL2 on Windows, and it is not set up yet. Run: pks github runner init");
+        return 1;
+    }
+    return await wsl.HandOffAsync(filteredArgs);
+}
+
 return await app.RunAsync(filteredArgs);
 
 static TracerProvider? SetupTracing()

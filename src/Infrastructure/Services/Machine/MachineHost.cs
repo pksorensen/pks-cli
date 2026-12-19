@@ -60,9 +60,13 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
         // PowerShell wraps a long message over several lines, so keep every line
         // up to where the error record's position block starts.
         var lines = result.StandardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries)
-            .TakeWhile(line => !line.StartsWith("At line:") && !line.StartsWith("+ "))
-            .ToArray();
-        throw new InvalidOperationException(lines.Length > 0 ? string.Join(" ", lines) : result.StandardError.Trim() is { Length: > 0 } all ? all : "powershell.exe failed");
+            .ToList();
+        // The error record's position block is a localized "At line:N char:M" line followed
+        // by "+ " lines; drop it by its shape, not by its (translated) words.
+        var block = lines.FindIndex(line => line.StartsWith("+ "));
+        if (block > 0) lines = lines.Take(block - 1).ToList();
+        else if (block == 0) lines.Clear();
+        throw new InvalidOperationException(lines.Count > 0 ? string.Join(" ", lines) : result.StandardError.Trim() is { Length: > 0 } all ? all : "powershell.exe failed");
     }
 
     public async Task CheckAdminAsync()

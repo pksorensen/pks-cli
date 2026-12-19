@@ -37,7 +37,7 @@ curl -fsSL https://agentics.dk/install/pks-cli.sh | bash
 
 The installer puts `pks` in `~/.local/bin` and adds that folder to your `PATH`. Open a new shell, or run the `export` line it prints, then check with `pks --version`.
 
-On **Windows**, install inside WSL2 and not in PowerShell (see [Windows laptops](#windows-laptops-wsl2) below). A job reaches your git credentials through a Unix socket mounted into a Linux container, and that only works when pks itself runs on Linux.
+On **Windows** the runner itself always runs inside WSL2, because a job reaches your git credentials through a Unix socket mounted into a Linux container. You can install pks in PowerShell and run `pks github runner init` there: it sets up WSL2 for you and continues inside it (see [Windows laptops](#windows-laptops-wsl2) below).
 
 ## 2. Run init
 
@@ -78,7 +78,17 @@ If `start` sits idle, check that label first. To stop the runner, use Ctrl+C in 
 
 ## Windows laptops (WSL2)
 
-Run everything inside an Ubuntu WSL2 distribution. These steps assume a fresh Windows 11 machine.
+The runner runs inside an Ubuntu WSL2 distribution: `Ubuntu`, or an existing `Ubuntu-24.04` (or other `Ubuntu-*`) if you already have one. Run `pks github runner init` in PowerShell and it does the setup below for you. It asks which container engine to use:
+
+| Choice | What it is |
+| --- | --- |
+| **Docker Engine in WSL2** (recommended) | Docker Engine installed inside Ubuntu with `get.docker.com`. Free for any use, no Docker Desktop. |
+| **Podman in WSL2** (experimental) | `podman` plus `podman-docker`, so the runner's `docker` commands reach Podman. |
+| **Docker Desktop** | Its WSL integration for Ubuntu. Init installs it with winget and stops so you can turn on *Settings → Resources → WSL integration → Ubuntu*. |
+
+Pass `--engine engine|podman|desktop` to choose without the prompt. Init first lists every step: installing WSL (followed by a restart), `wsl --update`, Ubuntu (you pick a Linux user name and password), systemd in `/etc/wsl.conf`, the engine, the docker group, Node.js with the devcontainer CLI, and pks inside Ubuntu. It asks before each step. When Ubuntu is ready, it runs `pks github runner init` inside Ubuntu with the same arguments, and the GitHub sign-in and repository choice happen there. Run it again after a restart; it skips everything that is already in place. Your repositories and builds live in Ubuntu's own file system, not on `C:`.
+
+The manual steps below do the same by hand on a fresh Windows 11 machine.
 
 **1. In PowerShell as administrator:**
 
