@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.31.2](https://github.com/pksorensen/pks-cli/compare/v7.31.1...v7.31.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **machine:** catch an OpenSSH install without an sshd service, before and after ([eaacf43](https://github.com/pksorensen/pks-cli/commit/eaacf43f6842fb516fd69ce64f501da37970111e))
+
 ## [7.31.1](https://github.com/pksorensen/pks-cli/compare/v7.31.0...v7.31.1) (2026-12-19)
 
 
