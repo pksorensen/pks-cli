@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.32.2](https://github.com/pksorensen/pks-cli/compare/v7.32.1...v7.32.2) (2026-12-19)
+
+
+### Bug Fixes
+
+* **machine:** reset PSModulePath for powershell.exe started from pwsh ([1a5bfc7](https://github.com/pksorensen/pks-cli/commit/1a5bfc7828a50ba1a7a2f53eda7825fb33ae3d6f))
+
 ## [7.32.1](https://github.com/pksorensen/pks-cli/compare/v7.32.0...v7.32.1) (2026-12-19)
 
 
