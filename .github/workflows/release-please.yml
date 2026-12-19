@@ -257,6 +257,11 @@ jobs:
         with:
           pattern: pks-*
           path: artifacts
+      - name: Download runtime-dependent variants
+        uses: actions/download-artifact@v4
+        with:
+          pattern: dotnet-pks-*
+          path: artifacts-dotnet
 
       - name: Rename to agentics asset convention
         run: |
@@ -278,6 +283,13 @@ jobs:
             [[ "$src" == *.exe ]] && out="${out}.exe"
             cp "$src" "$out"
             echo "prepared $out"
+            small=$(find "artifacts-dotnet/dotnet-$artifact" -type f \( -name pks-cli -o -name pks-cli.exe \) 2>/dev/null | head -n1)
+            if [ -n "$small" ]; then
+              out="dist/pks-cli_${osarch}_dotnet"
+              [[ "$small" == *.exe ]] && out="${out}.exe"
+              cp "$small" "$out"
+              echo "prepared $out"
+            fi
           done
           VERSION="${{ needs.release-please.outputs.cli_version }}"
           ( cd dist && sha256sum pks-cli_* > "pks-cli_${VERSION}_checksums.txt" )

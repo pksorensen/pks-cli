@@ -70,7 +70,7 @@ jobs:
             -p:PublishTrimmed=false \
             -p:IncludeNativeLibrariesForSelfExtract=true \
             -p:EnableCompressionInSingleFile=true \
-            -p:PublishReadyToRun=true \
+            -p:PublishReadyToRun=false \
             -p:Version=${{ inputs.version }} \
             -p:PublishSelfContained=true \
             -p:EmbedTemplates=true \
@@ -101,6 +101,40 @@ jobs:
             echo "✅ Binary created: pks-cli"
           fi
         shell: bash
+
+      # The `_dotnet` variant: same single file without the runtime, for machines
+      # that already have .NET 10 (the install script checks before choosing it).
+      # ~36 MB against ~61 MB. Native libraries (SQLite, SNI) are bundled so it
+      # stays one file; compression is self-contained only, so it is off here.
+      - name: Build runtime-dependent variant
+        run: |
+          dotnet publish src/pks-cli.csproj \
+            --configuration ${{ inputs.configuration }} \
+            --runtime ${{ matrix.rid }} \
+            --self-contained false \
+            --output ./dist-dotnet/${{ matrix.rid }} \
+            -p:PublishSingleFile=true \
+            -p:IncludeNativeLibrariesForSelfExtract=true \
+            -p:EnableCompressionInSingleFile=false \
+            -p:PublishReadyToRun=false \
+            -p:Version=${{ inputs.version }} \
+            -p:EmbedTemplates=true \
+            -p:DebugType=none \
+            --nologo
+          ls -la ./dist-dotnet/${{ matrix.rid }}/
+          test -f ./dist-dotnet/${{ matrix.rid }}/pks-cli || test -f ./dist-dotnet/${{ matrix.rid }}/pks-cli.exe
+        shell: bash
+
+      - name: Upload runtime-dependent variant
+        uses: actions/upload-artifact@v4
+        with:
+          name: dotnet-${{ matrix.artifact }}
+          path: |
+            ./dist-dotnet/${{ matrix.rid }}/pks-cli
+            ./dist-dotnet/${{ matrix.rid }}/pks-cli.exe
+          if-no-files-found: error
+          retention-days: 7
+          compression-level: 9
 
       - name: Display binary size (Linux/macOS)
         if: runner.os != 'Windows'

@@ -37,7 +37,7 @@
     <PublishTrimmed>false</PublishTrimmed> <!-- Keep reflection for Spectre.Console.Cli -->
     <IncludeNativeLibrariesForSelfExtract>true</IncludeNativeLibrariesForSelfExtract>
     <EnableCompressionInSingleFile>true</EnableCompressionInSingleFile>
-    <PublishReadyToRun>true</PublishReadyToRun> <!-- Pre-compile for faster startup -->
+    <PublishReadyToRun>false</PublishReadyToRun> <!-- R2R roughly doubled the self-contained binary (61 → 100 MB) -->
     <EmbedTemplates>true</EmbedTemplates>
   </PropertyGroup>
 
