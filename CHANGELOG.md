@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.32.1](https://github.com/pksorensen/pks-cli/compare/v7.32.0...v7.32.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **machine:** join Tailscale without requesting tag:pks-machine ([7f5ff7d](https://github.com/pksorensen/pks-cli/commit/7f5ff7d0b9ff59626c60f8cc2266b2d7c14525b9))
+* **machine:** retry tailscale up with --reset when earlier settings block it ([2069865](https://github.com/pksorensen/pks-cli/commit/2069865c3caa8a125e7f0fb917e44ff3d59bef1b))
+
 ## [7.32.0](https://github.com/pksorensen/pks-cli/compare/v7.31.2...v7.32.0) (2026-12-19)
 
 
