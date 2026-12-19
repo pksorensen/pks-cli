@@ -68,7 +68,7 @@ internal sealed record MachineConnection(string Machine, string Profile, IReadOn
             }
         };
         if (Profile == "command") start.ArgumentList.Add("-T");
-        var target = $"pks@{host}";
+        var target = $"{MachineLayout.Account}@{host}";
         if (Local == null)
         {
             start.ArgumentList.Add(target);

@@ -69,7 +69,7 @@ public class MachineCommandTests
         var result = await App().RunAsync(["machine", "connect", "lab", "--signer", MachineHandler.Url, "--profile", "command", "--", "hostname", "--short"]);
         Assert.Equal(1, result);
         Assert.Contains("stop here", _console.Output);
-        _guard.Verify(service => service.RequireAsync(It.Is<ActionRequest>(request => request.Summary == "command access to pks@lab.tail.net"),
+        _guard.Verify(service => service.RequireAsync(It.Is<ActionRequest>(request => request.Summary == "command access to sa-agentics@lab.tail.net"),
             It.IsAny<CancellationToken>()), Times.Once);
     }
 

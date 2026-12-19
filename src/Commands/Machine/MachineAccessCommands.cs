@@ -57,7 +57,7 @@ internal abstract class MachineAccessCommand<T>(MachineSigner signer, IProcessRu
         {
             var status = await TailscaleService.ReadStatusAsync(runner, cancel.Token);
             var host = status.Resolve(connection.Machine);
-            await guard.RequireAsync(new ActionRequest(ActionIds.SshConnect, $"{connection.Profile} access to pks@{host}"), cancel.Token);
+            await guard.RequireAsync(new ActionRequest(ActionIds.SshConnect, $"{connection.Profile} access to {PKS.Infrastructure.Services.Machine.MachineLayout.Account}@{host}"), cancel.Token);
             var client = new MachineCertificateClient(Signer, Output);
             return await client.RunAsync(connection.Machine, connection.Profile, settings.Reason, TimeSpan.FromSeconds(settings.Timeout),
                 (key, ct) => ProcessRunner.RunInteractiveAsync(connection.Build(host, key), ct), cancel.Token);

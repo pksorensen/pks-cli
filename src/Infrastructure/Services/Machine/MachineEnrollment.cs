@@ -34,15 +34,31 @@ internal sealed class MachinePlan
     public List<MachineStep> Steps { get; } = [];
     public List<string> Warnings { get; } = [];
 
-    public async Task ApplyAsync()
+    // `starting` may decline a step; the run then stops there and returns false.
+    // Every step is idempotent against the next plan, so a stopped run is
+    // finished later by running enroll again.
+    public async Task<bool> ApplyAsync(Func<int, MachineStep, bool>? starting = null, Action<MachineStep, TimeSpan>? done = null)
     {
-        foreach (var step in Steps) await step.Run();
+        for (var i = 0; i < Steps.Count; i++)
+        {
+            var step = Steps[i];
+            if (starting != null && !starting(i, step)) return false;
+            var clock = System.Diagnostics.Stopwatch.StartNew();
+            await step.Run();
+            done?.Invoke(step, clock.Elapsed);
+        }
+        return true;
     }
 }
 
 internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
 {
     private MachineLayout Layout => host.Layout;
+
+    // Reports what the planning phase is waiting on. Each probe can take seconds
+    // (tailscale status, sshd inspection, signer round trips), and a silent
+    // prompt for half a minute reads as a hang.
+    public Action<string> Progress { get; set; } = _ => { };
 
     private MachineManifest? Load()
     {
@@ -68,6 +84,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
 
     public async Task<MachinePlan> EnrollAsync(string? name, string? label, string? folder, string profiles)
     {
+        Progress("Checking administrator rights");
         await host.CheckAdminAsync();
         var previous = Load();
         name = MachineRegistration.ValidateName(name ?? MachineRegistration.Sanitize(Environment.MachineName));
@@ -79,11 +96,15 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         var machine = new MachineRegistration(name, label ?? name, Layout.Os, selected);
         if (string.IsNullOrWhiteSpace(machine.Label) || machine.Label.IndexOfAny(['\r', '\n', '\0']) >= 0)
             throw new ArgumentException("Specify a non-empty single-line --label.");
+        Progress("Reading Tailscale status");
         var tailnet = await host.TailnetAsync();
+        Progress("Inspecting OpenSSH, firewall and " + folder);
         var state = await host.InspectAsync(folder);
         if (!Layout.Windows && state.Service == SshService.Missing)
             throw new InvalidOperationException("Install openssh-server using your package manager first.");
+        Progress("Looking up " + name + " at the signer");
         var current = (await signer.ListAsync()).SingleOrDefault(item => item.Name == name);
+        Progress("Fetching the signer's CA key");
         var ca = await signer.GetCaAsync();
         var manifest = previous ?? new MachineManifest { Name = name, Folder = folder, Owner = signer.Owner, Signer = signer.Url };
         var plan = new MachinePlan();
@@ -135,19 +156,19 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
                 manifest.CreatedFolder = true;
             });
         if (!state.User)
-            Add("Account", "Missing", $"Create non-admin pks, home {folder}", async () =>
+            Add("Account", "Missing", $"Create non-admin {MachineLayout.Account}, home {folder}", async () =>
             {
                 await host.CreateUserAsync(folder);
                 manifest.CreatedUser = true;
             });
         if (Layout.Windows && !state.HasModify)
-            Add("Access", "Not configured", $"Grant pks Modify on {folder}", async () =>
+            Add("Access", "Not configured", $"Grant {MachineLayout.Account} Modify on {folder}", async () =>
             {
                 await host.GrantAccessAsync(folder, true);
                 manifest.GrantedModify = true;
             });
         if (!Layout.Windows && !state.Files)
-            Add("Files", "Missing", $"{folder}/files (pks)", async () =>
+            Add("Files", "Missing", $"{folder}/files ({MachineLayout.Account})", async () =>
             {
                 await host.CreateFolderAsync($"{folder}/files", true);
                 manifest.CreatedFiles = true;
@@ -201,6 +222,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
 
     public async Task<MachinePlan> UnenrollAsync(bool keepTailscale, bool keepUser)
     {
+        Progress("Checking administrator rights");
         await host.CheckAdminAsync();
         var plan = new MachinePlan();
         var manifest = Load();
@@ -234,7 +256,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         if (!keepUser)
         {
             if (manifest.GrantedModify) Add("Access", folder, "Revoke pks Modify", () => host.GrantAccessAsync(folder, false), () => manifest.GrantedModify = false);
-            if (manifest.CreatedUser) Add("Account", "pks", "Remove user", host.RemoveUserAsync, () => manifest.CreatedUser = false);
+            if (manifest.CreatedUser) Add("Account", MachineLayout.Account, "Remove user", host.RemoveUserAsync, () => manifest.CreatedUser = false);
             void RemoveFolder(string path, Action completed) => Add("Folder", path, "Remove only if empty", () =>
             {
                 if (!host.RemoveIfEmpty(path)) plan.Warnings.Add($"Kept non-empty folder: {path}");

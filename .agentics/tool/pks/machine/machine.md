@@ -37,7 +37,7 @@ pks machine enroll --label "Lab PC" --dry-run
 pks machine enroll --label "Lab PC"
 ```
 
-The plan can install Windows OpenSSH Server, set automatic startup and start `sshd`. It grants `pks` Modify on `C:\pks` by default and scopes the `pks-machine-ssh` rule to TCP 22 on Tailscale from `100.64.0.0/10`. Review other firewall policies and make sure no other rule exposes SSH. A previously enabled standard OpenSSH rule is disabled during enrollment.
+The plan can install Windows OpenSSH Server, set automatic startup and start `sshd`. It creates a separate non-admin account, `sa-agentics`, that connections log in as, and grants it Modify on `%USERPROFILE%\.pks` by default and scopes the `pks-machine-ssh` rule to TCP 22 on Tailscale from `100.64.0.0/10`. Review other firewall policies and make sure no other rule exposes SSH. A previously enabled standard OpenSSH rule is disabled during enrollment.
 
 **Linux — with sudo:**
 
@@ -49,7 +49,9 @@ sudo pks machine enroll --dry-run
 sudo pks machine enroll
 ```
 
-The default `/srv/pks` is owned by root with mode `0755`. Upload to `/files` inside the files-only chroot, which is `/srv/pks/files` on the host. Set `--folder` to use another absolute path. On Windows, upload to the root of the SFTP folder instead.
+The default `/srv/pks` is owned by root with mode `0755`; it cannot live in your home directory, because sshd's `ChrootDirectory` requires every path component to be root-owned. Upload to `/files` inside the files-only chroot, which is `/srv/pks/files` on the host. Set `--folder` to use another absolute path.
+
+In a terminal, enroll asks for the machine name, label, folder and access first (Enter keeps the suggestion), shows the plan, and then asks before each step. Saying no stops there; run enroll again to continue. `--yes` applies the whole plan without asking, and `--dry-run` only shows it. On Windows, upload to the root of the SFTP folder instead.
 
 Check the table before confirming. If Tailscale is not already running, follow the login URL. The CLI asks for `tag:pks-machine`; if the tailnet policy has no `tagOwners` entry for that tag, it joins as your user instead and says so. First registration creates the owner's CA. The CLI installs the public CA and principal `pks.<name>`, validates the configuration with `sshd -t` and restarts SSH. A failed validation rolls back the SSH files. Repeating the same enrollment shows any changes still needed.
 

@@ -72,19 +72,19 @@ public class MachineEnrollmentTests
     [InlineData(false, "")]
     public void Block_is_idempotent_and_reversible(bool windows, string original)
     {
-        var layout = new MachineLayout(windows);
+        var layout = new MachineLayout(windows) { UserProfile = @"C:\Users\lab" };
         var block = layout.Block(layout.DefaultFolder, true);
         var text = MachineSshConfig.Insert(original, block, !windows);
         Assert.Equal(text, MachineSshConfig.Insert(text, block, !windows));
         Assert.Equal(original, MachineSshConfig.Remove(text));
         Assert.Contains($"TrustedUserCAKeys {layout.Ca}", text);
         Assert.Contains($"AuthorizedPrincipalsFile {layout.Principals}", text);
-        Assert.Contains(windows ? "ChrootDirectory C:/pks" : "ChrootDirectory /srv/pks", text);
+        Assert.Contains("ChrootDirectory " + layout.DefaultFolder.Replace('\\', '/'), text);
         Assert.Contains("ForceCommand internal-sftp", text);
         Assert.Contains("PermitTTY yes", text);
         foreach (var directive in new[] { "AuthorizedKeysFile none", "PasswordAuthentication no", "AllowTcpForwarding no", "AllowAgentForwarding no", "X11Forwarding no" })
             Assert.Contains(directive, text);
-        if (original.Contains("Group")) Assert.True(text.IndexOf("Match User pks", StringComparison.Ordinal) < text.IndexOf("Group", StringComparison.Ordinal));
+        if (original.Contains("Group")) Assert.True(text.IndexOf("Match User sa-agentics", StringComparison.Ordinal) < text.IndexOf("Group", StringComparison.Ordinal));
         var changed = MachineSshConfig.Insert(text, layout.Block(layout.DefaultFolder, false), !windows);
         Assert.DoesNotContain("ChrootDirectory", changed);
         Assert.DoesNotContain("ForceCommand", changed);
@@ -156,7 +156,7 @@ public class MachineEnrollmentTests
         Assert.Equal(new[] { "GET machines", "GET ca.pub", "PUT machines/lab", "GET ca.pub" }, _requests);
         Assert.Equal(Ca, host.Read(layout.Ca));
         Assert.Equal("pks.lab\n", host.Read(layout.Principals));
-        Assert.Contains("Match User pks", host.Read(windows ? layout.Main : layout.DropIn));
+        Assert.Contains("Match User sa-agentics", host.Read(windows ? layout.Main : layout.DropIn));
         Assert.Equal(windows, host.Actions.Contains("firewall on"));
         Assert.Equal(!windows, host.Actions.Contains("create files"));
         Assert.True(host.Actions.IndexOf("validate") < host.Actions.IndexOf("restart"));
@@ -204,7 +204,7 @@ public class MachineEnrollmentTests
         await (await enrollment.EnrollAsync("lab", null, null, "files")).ApplyAsync();
         _failDelete = true;
         var plan = await enrollment.UnenrollAsync(false, false);
-        await Assert.ThrowsAsync<InvalidOperationException>(plan.ApplyAsync);
+        await Assert.ThrowsAsync<InvalidOperationException>(() => plan.ApplyAsync());
         Assert.DoesNotContain("logout", host.Actions);
         _failDelete = false;
         await (await enrollment.UnenrollAsync(false, false)).ApplyAsync();
@@ -220,7 +220,7 @@ public class MachineEnrollmentTests
         var layout = host.Layout;
         host.Files[layout.Main] = "Port 22\n";
         var plan = await (await EnrollmentAsync(host)).EnrollAsync("lab", null, null, "files,command");
-        await Assert.ThrowsAsync<InvalidDataException>(plan.ApplyAsync);
+        await Assert.ThrowsAsync<InvalidDataException>(() => plan.ApplyAsync());
         Assert.Equal("Port 22\n", host.Read(layout.Main));
         Assert.Null(host.Read(layout.Ca));
         Assert.Null(host.Read(layout.Principals));
@@ -266,7 +266,7 @@ public class MachineEnrollmentTests
 
     private sealed class FakeHost(bool windows = false) : IMachineHost
     {
-        public MachineLayout Layout { get; } = new(windows);
+        public MachineLayout Layout { get; } = new(windows) { UserProfile = windows ? @"C:\Users\lab" : "/home/lab" };
         public Dictionary<string, string> Files { get; } = new() { [new MachineLayout(windows).Main] = windows ? "Port 22\r\nMatch Group administrators\r\n" : Main };
         public List<string> Actions { get; } = [];
         public bool Running { get; set; } = true;

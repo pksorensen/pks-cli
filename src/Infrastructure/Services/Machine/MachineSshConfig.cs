@@ -5,7 +5,18 @@ namespace PKS.Infrastructure.Services.Machine;
 internal sealed record MachineLayout(bool Windows)
 {
     public string Os => Windows ? "windows" : "linux";
-    public string DefaultFolder => Windows ? @"C:\pks" : "/srv/pks";
+    // The local account sshd logs certificate holders in as. Deliberately not
+    // "pks": that is a plausible name for the owner's own account, and enroll
+    // must never adopt, demote or delete a person's login.
+    public const string Account = "sa-agentics";
+
+    // Windows: a folder in the enrolling user's profile, where they will look for
+    // it. Linux cannot follow: sshd's ChrootDirectory demands that every path
+    // component is root-owned and not group/world-writable, which a home
+    // directory never is, so the files there live under /srv.
+    public string UserProfile { get; init; } = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+
+    public string DefaultFolder => Windows ? UserProfile.TrimEnd('\\') + "\\.pks" : "/srv/pks";
     public string Manifest => Windows ? @"C:\ProgramData\pks\machine.json" : "/etc/pks/machine.json";
     private string Ssh => Windows ? "C:/ProgramData/ssh" : "/etc/ssh";
     public string Main => $"{Ssh}/sshd_config";
@@ -22,7 +33,7 @@ internal sealed record MachineLayout(bool Windows)
         {
             MachineSshConfig.Begin,
             $"TrustedUserCAKeys {Ca}",
-            "Match User pks",
+            $"Match User {Account}",
             $"    AuthorizedPrincipalsFile {Principals}",
             "    AuthorizedKeysFile none",
             "    AuthenticationMethods publickey",
@@ -61,7 +72,7 @@ internal static class MachineSshConfig
         if (atTop && !Regex.IsMatch(body[..index], @"(?m)^[ \t]*[^#\s]")) index = 0;
         if (atTop && index > 0)
         {
-            var split = block.IndexOf("Match User pks", StringComparison.Ordinal);
+            var split = block.IndexOf($"Match User {MachineLayout.Account}", StringComparison.Ordinal);
             prefix += block[..split] + End + newline;
             block = MatchBegin + newline + block[split..^End.Length] + MatchEnd;
         }

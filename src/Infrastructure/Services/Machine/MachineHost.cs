@@ -74,8 +74,8 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
             var state = (await PowerShellAsync($$"""
                 $server = Get-Service sshd -ErrorAction SilentlyContinue
                 if (!$server) { 'Missing' } else { $server.Status }
-                $user = Get-LocalUser pks -ErrorAction SilentlyContinue
-                if ($user -and (Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object SID -eq $user.SID)) { throw 'pks must not be an administrator' }
+                $user = Get-LocalUser {{MachineLayout.Account}} -ErrorAction SilentlyContinue
+                if ($user -and (Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object SID -eq $user.SID)) { throw '{{MachineLayout.Account}} must not be an administrator' }
                 [bool]$user
                 $rule = Get-NetFirewallRule -Name pks-machine-ssh -ErrorAction SilentlyContinue
                 if ($rule) {
@@ -109,16 +109,16 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
         if (!File.Exists("/usr/sbin/sshd") && (await runner.RunAsync("which", "sshd")).ExitCode != 0)
             throw new InvalidOperationException("Install openssh-server using your package manager first.");
-        var user = await runner.RunAsync("id", "-Gn pks");
+        var user = await runner.RunAsync("id", $"-Gn {MachineLayout.Account}");
         if (user.ExitCode == 0 && (user.StandardOutput.Trim().Split(' ').Intersect(["sudo", "wheel", "root", "admin"]).Any() ||
-            await RunAsync("id", "-u pks") == "0")) throw new InvalidOperationException("pks must not be an administrator.");
-        if (user.ExitCode == 0 && (await RunAsync("getent", "passwd pks")).Split(':').ElementAtOrDefault(5) != folder)
-            throw new InvalidOperationException("Existing pks account has a different home. Specify its dedicated --folder.");
+            await RunAsync("id", $"-u {MachineLayout.Account}") == "0")) throw new InvalidOperationException($"{MachineLayout.Account} must not be an administrator.");
+        if (user.ExitCode == 0 && (await RunAsync("getent", $"passwd {MachineLayout.Account}")).Split(':').ElementAtOrDefault(5) != folder)
+            throw new InvalidOperationException($"Existing {MachineLayout.Account} account has a different home. Specify its dedicated --folder.");
         if (exists && await RunAsync("stat", $"-c %u:%a -- \"{folder}\"") != "0:755")
             throw new InvalidOperationException("The existing folder must be root-owned with permissions 0755.");
         var files = $"{folder}/files";
-        if (new DirectoryInfo(files).LinkTarget != null || Directory.Exists(files) && await RunAsync("stat", $"-c %U -- \"{files}\"") != "pks")
-            throw new InvalidOperationException("The files directory must be owned by pks and cannot be a link.");
+        if (new DirectoryInfo(files).LinkTarget != null || Directory.Exists(files) && await RunAsync("stat", $"-c %U -- \"{files}\"") != MachineLayout.Account)
+            throw new InvalidOperationException($"The files directory must be owned by {MachineLayout.Account} and cannot be a link.");
         return new(SshService.Running, user.ExitCode == 0, exists, Directory.Exists(files), false, false);
     }
 
@@ -227,15 +227,15 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public Task CreateUserAsync(string folder) => Layout.Windows
         ? PowerShellAsync("$password = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA9!') -AsPlainText -Force; " +
-            $"New-LocalUser pks -Password $password -PasswordNeverExpires; net.exe user pks /homedir:'{folder}'; if ($LASTEXITCODE) {{ throw 'Cannot set home' }}")
-        : RunAsync("useradd", $"-M -U -p * -d \"{folder}\" -s /bin/sh pks");
+            $"New-LocalUser {MachineLayout.Account} -Password $password -PasswordNeverExpires; net.exe user {MachineLayout.Account} /homedir:'{folder}'; if ($LASTEXITCODE) {{ throw 'Cannot set home' }}")
+        : RunAsync("useradd", $"-M -U -p * -d \"{folder}\" -s /bin/sh {MachineLayout.Account}");
 
-    public Task RemoveUserAsync() => Layout.Windows ? PowerShellAsync("Remove-LocalUser pks") : RunAsync("userdel", "pks");
+    public Task RemoveUserAsync() => Layout.Windows ? PowerShellAsync($"Remove-LocalUser {MachineLayout.Account}") : RunAsync("userdel", MachineLayout.Account);
 
     public async Task CreateFolderAsync(string path, bool writable)
     {
         if (Layout.Windows) Directory.CreateDirectory(path);
-        else await RunAsync("install", $"-d -o {(writable ? "pks" : "root")} -m 0755 -- \"{path}\"");
+        else await RunAsync("install", $"-d -o {(writable ? MachineLayout.Account : "root")} -m 0755 -- \"{path}\"");
     }
 
     public bool RemoveIfEmpty(string path)
@@ -248,7 +248,7 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public Task GrantAccessAsync(string folder, bool grant) => PowerShellAsync($$"""
         $acl = Get-Acl -LiteralPath '{{folder}}'
-        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new((Get-LocalUser pks).SID, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new((Get-LocalUser {MachineLayout.Account}).SID, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
         $acl.{{(grant ? "AddAccessRule" : "RemoveAccessRuleSpecific")}}($rule)
         Set-Acl -LiteralPath '{{folder}}' -AclObject $acl
         """);

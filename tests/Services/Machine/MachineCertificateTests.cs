@@ -172,9 +172,9 @@ public class MachineCertificateTests
         Assert.Equal(executable, start.FileName);
         Assert.Equal(new[] { "-i", "my key", "-o", "CertificateFile=\"my key-cert.pub\"", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none" },
             start.ArgumentList.Take(8));
-        if (executable == "scp") Assert.Equal("pks@lab.tail.net:/files/report", start.ArgumentList[profile == "upload" ? ^1 : ^2]);
-        else Assert.Contains("pks@lab.tail.net", start.ArgumentList);
-        if (profile == "command") Assert.Equal(new[] { "-T", "pks@lab.tail.net", "echo", "hi" }, start.ArgumentList.TakeLast(4));
+        if (executable == "scp") Assert.Equal("sa-agentics@lab.tail.net:/files/report", start.ArgumentList[profile == "upload" ? ^1 : ^2]);
+        else Assert.Contains("sa-agentics@lab.tail.net", start.ArgumentList);
+        if (profile == "command") Assert.Equal(new[] { "-T", "sa-agentics@lab.tail.net", "echo", "hi" }, start.ArgumentList.TakeLast(4));
     }
 
     [Fact]
