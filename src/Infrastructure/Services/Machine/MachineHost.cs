@@ -1,0 +1,207 @@
+using System.Diagnostics;
+using System.Security.Principal;
+using System.Text;
+using PKS.Infrastructure.Services.Runner;
+
+namespace PKS.Infrastructure.Services.Machine;
+
+internal enum SshService { Missing, Stopped, Running }
+
+internal sealed record MachineState(SshService Service, bool User, bool Folder, bool Files, bool Firewall, bool DefaultFirewall, bool HasModify = false);
+
+internal interface IMachineHost
+{
+    MachineLayout Layout { get; }
+    Task CheckAdminAsync();
+    Task<TailnetStatus> TailnetAsync();
+    Task<MachineState> InspectAsync(string folder);
+    string? Read(string path);
+    void Write(string path, string? text);
+    Task JoinAsync();
+    Task LogoutAsync();
+    Task InstallServerAsync();
+    Task StartServerAsync();
+    Task ValidateAsync();
+    Task RestartAsync();
+    Task CreateUserAsync(string folder);
+    Task RemoveUserAsync();
+    Task CreateFolderAsync(string path, bool writable);
+    bool RemoveIfEmpty(string path);
+    Task GrantAccessAsync(string folder, bool grant);
+    Task SetFirewallAsync(bool enable, bool changeDefault);
+}
+
+internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
+{
+    public MachineLayout Layout { get; } = new(OperatingSystem.IsWindows());
+
+    private async Task<string> RunAsync(string command, string arguments)
+    {
+        var result = await runner.RunAsync(command, arguments);
+        if (result.ExitCode != 0) throw new InvalidOperationException($"{command} failed: {result.StandardError.Trim()}");
+        return result.StandardOutput.Trim();
+    }
+
+    private Task<string> PowerShellAsync(string script) =>
+        RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {script}\"");
+
+    public async Task CheckAdminAsync()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            using var identity = WindowsIdentity.GetCurrent();
+            if (new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator)) return;
+        }
+        else if (OperatingSystem.IsLinux())
+        {
+            if (await RunAsync("id", "-u") == "0") return;
+        }
+        else throw new PlatformNotSupportedException("Enrollment requires Linux or Windows.");
+        throw new InvalidOperationException("Run as root (sudo) or in an administrator PowerShell.");
+    }
+
+    public Task<TailnetStatus> TailnetAsync() => TailscaleService.ReadStatusAsync(runner);
+
+    public async Task<MachineState> InspectAsync(string folder)
+    {
+        for (var dir = new DirectoryInfo(folder); dir != null; dir = dir.Parent)
+            if (dir.LinkTarget != null) throw new InvalidOperationException("The machine folder cannot traverse symbolic links.");
+        var exists = Directory.Exists(folder);
+        if (Layout.Windows)
+        {
+            var state = (await PowerShellAsync($$"""
+                $server = Get-Service sshd -ErrorAction SilentlyContinue
+                if (!$server) { 'Missing' } else { $server.Status }
+                $user = Get-LocalUser pks -ErrorAction SilentlyContinue
+                if ($user -and (Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object SID -eq $user.SID)) { throw 'pks must not be an administrator' }
+                [bool]$user
+                $rule = Get-NetFirewallRule -Name pks-machine-ssh -ErrorAction SilentlyContinue
+                if ($rule) {
+                    $ports = $rule | Get-NetFirewallPortFilter
+                    $addresses = $rule | Get-NetFirewallAddressFilter
+                    $interfaces = $rule | Get-NetFirewallInterfaceFilter
+                    if ($rule.Enabled -ne 'True' -or $rule.Direction -ne 'Inbound' -or $rule.Action -ne 'Allow' -or
+                        $ports.Protocol -ne 'TCP' -or ($ports.LocalPort -join ',') -ne '22' -or
+                        ($addresses.RemoteAddress -join ',') -notin '100.64.0.0/10','100.64.0.0/255.192.0.0' -or ($interfaces.InterfaceAlias -join ',') -ne 'Tailscale') {
+                        throw 'Check the scope of the existing pks-machine-ssh firewall rule.'
+                    }
+                }
+                [bool]$rule
+                [bool](Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue | Where-Object Enabled -eq True)
+                $other = Get-NetFirewallRule -Enabled True -Direction Inbound -Action Allow |
+                    Where-Object { $_.Name -notin 'OpenSSH-Server-In-TCP','pks-machine-ssh' } |
+                    Get-NetFirewallPortFilter | Where-Object { $_.Protocol -eq 'TCP' -and $_.LocalPort -contains '22' }
+                if ($other) { throw 'Review other inbound TCP port 22 firewall rules before enrolling.' }
+                $modify = [System.Security.AccessControl.FileSystemRights]::Modify
+                $access = $false
+                if ($user -and (Test-Path -LiteralPath '{{folder}}')) {
+                    $acl = Get-Acl -LiteralPath '{{folder}}'
+                    $access = [bool]($acl.GetAccessRules($true, $true, [System.Security.Principal.SecurityIdentifier]) | Where-Object {
+                        $_.IdentityReference -eq $user.SID -and $_.AccessControlType -eq 'Allow' -and ($_.FileSystemRights -band $modify) -eq $modify
+                    })
+                }
+                $access
+                """)).Split('\n', StringSplitOptions.TrimEntries);
+            return new(Enum.Parse<SshService>(state[0]), bool.Parse(state[1]), exists, false, bool.Parse(state[2]), bool.Parse(state[3]), bool.Parse(state[4]));
+        }
+
+        if (!File.Exists("/usr/sbin/sshd") && (await runner.RunAsync("which", "sshd")).ExitCode != 0)
+            throw new InvalidOperationException("Install openssh-server using your package manager first.");
+        var user = await runner.RunAsync("id", "-Gn pks");
+        if (user.ExitCode == 0 && (user.StandardOutput.Trim().Split(' ').Intersect(["sudo", "wheel", "root", "admin"]).Any() ||
+            await RunAsync("id", "-u pks") == "0")) throw new InvalidOperationException("pks must not be an administrator.");
+        if (user.ExitCode == 0 && (await RunAsync("getent", "passwd pks")).Split(':').ElementAtOrDefault(5) != folder)
+            throw new InvalidOperationException("Existing pks account has a different home. Specify its dedicated --folder.");
+        if (exists && await RunAsync("stat", $"-c %u:%a -- \"{folder}\"") != "0:755")
+            throw new InvalidOperationException("The existing folder must be root-owned with permissions 0755.");
+        var files = $"{folder}/files";
+        if (new DirectoryInfo(files).LinkTarget != null || Directory.Exists(files) && await RunAsync("stat", $"-c %U -- \"{files}\"") != "pks")
+            throw new InvalidOperationException("The files directory must be owned by pks and cannot be a link.");
+        return new(SshService.Running, user.ExitCode == 0, exists, Directory.Exists(files), false, false);
+    }
+
+    private static readonly UTF8Encoding Utf8 = new(false, true);
+
+    public string? Read(string path)
+    {
+        if (new FileInfo(path).LinkTarget != null) throw new InvalidOperationException($"Refusing to manage symbolic link: {path}");
+        return File.Exists(path) ? Utf8.GetString(File.ReadAllBytes(path)) : null;
+    }
+
+    public void Write(string path, string? text)
+    {
+        if (text == null) { File.Delete(path); return; }
+        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
+        if (path == Layout.Manifest)
+        {
+            var temporary = path + "." + Path.GetRandomFileName();
+            try
+            {
+                File.WriteAllText(temporary, text, Utf8);
+                File.Move(temporary, path, overwrite: true);
+            }
+            finally { File.Delete(temporary); }
+        }
+        else File.WriteAllText(path, text, Utf8);
+    }
+
+    public async Task JoinAsync()
+    {
+        var start = new ProcessStartInfo("tailscale") { ArgumentList = { "up", "--advertise-tags=tag:pks-machine" } };
+        if (await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None) != 0 || !(await TailnetAsync()).Running)
+            throw new InvalidOperationException("tailscale up failed.");
+    }
+
+    public Task LogoutAsync() => RunAsync("tailscale", "logout");
+
+    public Task InstallServerAsync() => PowerShellAsync("Add-WindowsCapability -Online -Name OpenSSH.Server~~~~0.0.1.0");
+    public Task StartServerAsync() => PowerShellAsync("Set-Service sshd -StartupType Automatic; Start-Service sshd");
+
+    public Task ValidateAsync() => RunAsync(Layout.Windows ? Path.Combine(Environment.SystemDirectory, "OpenSSH", "sshd.exe") :
+        File.Exists("/usr/sbin/sshd") ? "/usr/sbin/sshd" : "sshd", "-t");
+
+    public async Task RestartAsync()
+    {
+        if (Layout.Windows) await PowerShellAsync("Restart-Service sshd");
+        else
+        {
+            var service = (await runner.RunAsync("systemctl", "cat ssh.service")).ExitCode == 0 ? "ssh" : "sshd";
+            await RunAsync("systemctl", $"restart {service}");
+        }
+    }
+
+    public Task CreateUserAsync(string folder) => Layout.Windows
+        ? PowerShellAsync("$password = ConvertTo-SecureString (([guid]::NewGuid().ToString('N')) + 'aA9!') -AsPlainText -Force; " +
+            $"New-LocalUser pks -Password $password -PasswordNeverExpires; net.exe user pks /homedir:'{folder}'; if ($LASTEXITCODE) {{ throw 'Cannot set home' }}")
+        : RunAsync("useradd", $"-M -U -p * -d \"{folder}\" -s /bin/sh pks");
+
+    public Task RemoveUserAsync() => Layout.Windows ? PowerShellAsync("Remove-LocalUser pks") : RunAsync("userdel", "pks");
+
+    public async Task CreateFolderAsync(string path, bool writable)
+    {
+        if (Layout.Windows) Directory.CreateDirectory(path);
+        else await RunAsync("install", $"-d -o {(writable ? "pks" : "root")} -m 0755 -- \"{path}\"");
+    }
+
+    public bool RemoveIfEmpty(string path)
+    {
+        if (!Directory.Exists(path)) return true;
+        if (new DirectoryInfo(path).LinkTarget != null || Directory.EnumerateFileSystemEntries(path).Any()) return false;
+        Directory.Delete(path);
+        return true;
+    }
+
+    public Task GrantAccessAsync(string folder, bool grant) => PowerShellAsync($$"""
+        $acl = Get-Acl -LiteralPath '{{folder}}'
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new((Get-LocalUser pks).SID, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $acl.{{(grant ? "AddAccessRule" : "RemoveAccessRuleSpecific")}}($rule)
+        Set-Acl -LiteralPath '{{folder}}' -AclObject $acl
+        """);
+
+    public Task SetFirewallAsync(bool enable, bool changeDefault) => PowerShellAsync(enable
+        ? "if (Get-NetFirewallRule -Name OpenSSH-Server-In-TCP -ErrorAction SilentlyContinue) { Disable-NetFirewallRule -Name OpenSSH-Server-In-TCP }; " +
+          "if (!(Get-NetFirewallRule -Name pks-machine-ssh -ErrorAction SilentlyContinue)) { " +
+          "New-NetFirewallRule -Name pks-machine-ssh -DisplayName pks-machine-ssh -Direction Inbound -Action Allow -Protocol TCP -LocalPort 22 -InterfaceAlias Tailscale -RemoteAddress 100.64.0.0/10 }"
+        : "if (Get-NetFirewallRule -Name pks-machine-ssh -ErrorAction SilentlyContinue) { Remove-NetFirewallRule -Name pks-machine-ssh }; " +
+          (changeDefault ? "Enable-NetFirewallRule -Name OpenSSH-Server-In-TCP" : ""));
+}

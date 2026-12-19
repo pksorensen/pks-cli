@@ -18,6 +18,8 @@ using PKS.Commands.Prd;
 using PKS.CLI.Infrastructure.Services;
 using PKS.Infrastructure.Services.Runner;
 using PKS.Commands.GitHub.Runner;
+using PKS.Commands.Machine;
+using PKS.Infrastructure.Services.Machine;
 using PKS.Commands.Agentics;
 using PKS.Commands.Agentics.Runner;
 using PKS.Commands.Agentics.Tasks;
@@ -140,6 +142,8 @@ var isPipeableSsh = commandArgs.Length >= 3
     && (commandArgs[2].Equals("run", StringComparison.OrdinalIgnoreCase)
         || commandArgs[2].Equals("copy", StringComparison.OrdinalIgnoreCase));
 if (isPipeableSsh) noLogo = true;
+var isMachine = commandArgs.Length >= 2 && commandArgs[1].Equals("machine", StringComparison.OrdinalIgnoreCase);
+if (isMachine) noLogo = true;
 
 // `pks models --json` / `pks foundry models --json` print the catalog document a tool would
 // read at /pks/v1/models — stdout must be that JSON and nothing else.
@@ -178,7 +182,7 @@ var isAiPlatform = commandArgs.Length >= 2
 if (isAiPlatform) noLogo = true;
 
 // Enable debug output when --debug flag is passed
-if (commandArgs.Any(a => a.Equals("--debug", StringComparison.OrdinalIgnoreCase)))
+if (commandArgs.TakeWhile(a => !isMachine || a != "--").Any(a => a.Equals("--debug", StringComparison.OrdinalIgnoreCase)))
     Environment.SetEnvironmentVariable("PKS_DEBUG", "1");
 
 // Display welcome banner with fancy ASCII art (unless we should skip it)
@@ -541,6 +545,9 @@ services.AddSingleton<PKS.Infrastructure.Services.VmProviderRegistry>();
 
 // Tailscale (join VMs to the tailnet for experiments)
 services.AddSingleton<PKS.Infrastructure.Services.ITailscaleService, PKS.Infrastructure.Services.TailscaleService>();
+services.AddSingleton<IMachineHost, MachineHost>();
+services.AddHttpClient<MachineSigner>()
+    .ConfigurePrimaryHttpMessageHandler(() => new HttpClientHandler { AllowAutoRedirect = false });
 
 // Configure Azure File Share provider
 services.AddSingleton<PKS.Infrastructure.Services.Models.AzureFileShareAuthConfig>();
@@ -1133,6 +1140,26 @@ app.Configure(config =>
         secrets.AddCommand<PKS.Commands.Secrets.SecretsSeedHomeCommand>("seed-home")
             .WithDescription("Copy one stored credential into another HOME's pks store")
             .WithExample(["secrets", "seed-home", "foundry.auth.credentials", "--home", "/tmp/runner-home"]);
+    });
+
+    config.AddBranch("machine", machine =>
+    {
+        machine.SetDescription("Manage Tailscale machines with phone-approved SSH certificates");
+        machine.AddCommand<MachineEnrollCommand>("enroll")
+            .WithDescription("Review and configure this machine (administrator/root)")
+            .WithExample(["machine", "enroll", "--name", "lab", "--dry-run"]);
+        machine.AddCommand<MachineUnenrollCommand>("unenroll")
+            .WithDescription("Undo the local enrollment recorded in the manifest")
+            .WithExample(["machine", "unenroll", "--keep-tailscale"]);
+        machine.AddCommand<MachineListCommand>("list")
+            .WithDescription("Compare registered machines with the local tailnet")
+            .WithExample(["machine", "list"]);
+        machine.AddCommand<MachineConnectCommand>("connect")
+            .WithDescription("Open SFTP, an SSH shell or run a command after --")
+            .WithExample(["machine", "connect", "lab", "--profile", "command", "--", "hostname"]);
+        machine.AddCommand<MachineCopyCommand>("copy")
+            .WithDescription("Copy a file to or from <machine>:<path>")
+            .WithExample(["machine", "copy", "report.txt", "lab:/files/report.txt"]);
     });
 
     config.AddBranch<PKS.Commands.Ssh.SshSettings>("ssh", ssh =>
@@ -2587,8 +2614,9 @@ using var tracerProvider = SetupTracing();
 using var meterProvider = SetupMetrics();
 
 // Strip meta-flags before Spectre parses args (it doesn't know about them)
+var commandSeparator = isMachine ? Array.IndexOf(args, "--") : -1;
 var filteredArgs = args
-    .Where(a => !a.Equals("--no-logo", StringComparison.OrdinalIgnoreCase)
+    .Where((a, index) => commandSeparator >= 0 && index > commandSeparator || !a.Equals("--no-logo", StringComparison.OrdinalIgnoreCase)
              && !a.Equals("--debug", StringComparison.OrdinalIgnoreCase))
     .ToArray();
 

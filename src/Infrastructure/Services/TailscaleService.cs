@@ -1,4 +1,6 @@
+using System.ComponentModel;
 using System.Text.Json;
+using PKS.Infrastructure.Services.Runner;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Security;
 
@@ -33,6 +35,22 @@ public interface ITailscaleService
 
 public class TailscaleService : ITailscaleService
 {
+    internal static async Task<TailnetStatus> ReadStatusAsync(IProcessRunner runner, CancellationToken ct = default)
+    {
+        try
+        {
+            var result = await runner.RunAsync("tailscale", "status --json", cancellationToken: ct);
+            if (string.IsNullOrWhiteSpace(result.StandardOutput))
+                throw new InvalidOperationException($"tailscale status failed: {result.StandardError}");
+            return JsonSerializer.Deserialize<TailnetStatus>(result.StandardOutput)
+                ?? throw new InvalidDataException("Invalid tailscale status.");
+        }
+        catch (Win32Exception ex) when (ex.NativeErrorCode == 2)
+        {
+            throw new InvalidOperationException("Install Tailscale first: https://tailscale.com/download", ex);
+        }
+    }
+
     private const string StorageKey = "tailscale.auth.credentials";
     private readonly IConfigurationService _config;
     private readonly ISecretResolver _secrets;

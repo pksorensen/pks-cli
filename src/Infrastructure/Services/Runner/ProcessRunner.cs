@@ -7,6 +7,23 @@ namespace PKS.Infrastructure.Services.Runner;
 /// </summary>
 public class ProcessRunner : IProcessRunner
 {
+    internal static async Task<int> RunInteractiveAsync(ProcessStartInfo start, CancellationToken ct)
+    {
+        ct.ThrowIfCancellationRequested();
+        using var child = Process.Start(start) ?? throw new InvalidOperationException($"Cannot start {start.FileName}.");
+        try
+        {
+            await child.WaitForExitAsync(ct);
+        }
+        catch (OperationCanceledException)
+        {
+            if (!child.HasExited) child.Kill(entireProcessTree: true);
+            await child.WaitForExitAsync();
+            throw;
+        }
+        return child.ExitCode;
+    }
+
     /// <inheritdoc/>
     public async Task<ProcessResult> RunAsync(
         string command,

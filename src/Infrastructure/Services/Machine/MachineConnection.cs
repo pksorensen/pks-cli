@@ -1,0 +1,82 @@
+using System.Diagnostics;
+using System.Text.RegularExpressions;
+using PKS.Infrastructure.Services.Machine;
+
+namespace PKS.Infrastructure.Services;
+
+internal sealed record TailnetDevice(string HostName, string? DNSName, bool Online, string[]? TailscaleIPs)
+{
+    public string Name => MachineRegistration.Sanitize(HostName);
+    public string Host => !string.IsNullOrWhiteSpace(DNSName) ? DNSName.TrimEnd('.')
+        : TailscaleIPs?.FirstOrDefault() ?? throw new InvalidDataException($"Missing Tailscale address for {Name}.");
+
+    public bool Matches(string name) => Name == name || string.Equals(DNSName?.Split('.')[0], name, StringComparison.OrdinalIgnoreCase);
+}
+
+internal sealed record TailnetStatus(string BackendState, TailnetDevice? Self, Dictionary<string, TailnetDevice>? Peer)
+{
+    public bool Running => BackendState == "Running";
+    public IEnumerable<TailnetDevice> Devices => (Peer?.Values.AsEnumerable() ?? []).Concat(Self == null ? [] : [Self]);
+
+    public string Resolve(string name)
+    {
+        if (!Running) throw new InvalidOperationException("Tailscale is not running. Run 'tailscale up' first.");
+        var devices = Devices.Where(device => device.Matches(name)).ToArray();
+        if (devices.Length != 1) throw new InvalidOperationException($"Expected exactly one Tailscale device named '{name}', found {devices.Length}.");
+        var host = devices[0].Host;
+        if (!Regex.IsMatch(host, @"\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z")) throw new InvalidDataException("Invalid tailnet host.");
+        return host;
+    }
+}
+
+internal sealed record MachineConnection(string Machine, string Profile, IReadOnlyList<string> Command,
+    string? Local = null, string? Remote = null, bool Upload = false)
+{
+    public static MachineConnection Connect(string machine, string profile, IReadOnlyList<string> command)
+    {
+        if (command.Count > 0 && profile == "files") throw new ArgumentException("Use --profile command or --profile shell for a remote command.");
+        if (command.Count == 0 && profile == "command") throw new ArgumentException("Provide a command after --.");
+        return new(MachineRegistration.ValidateName(machine), MachineRegistration.ValidateProfile(profile), command);
+    }
+
+    public static MachineConnection Copy(string source, string destination)
+    {
+        static bool IsRemote(string value) => !Regex.IsMatch(value, @"^[a-zA-Z]:[/\\]") && Regex.IsMatch(value, @"^[^/\\:]+:");
+        var upload = IsRemote(destination);
+        if (upload == IsRemote(source)) throw new ArgumentException("Exactly one path must be <machine>:<path>.");
+        var parts = (upload ? destination : source).Split(':', 2);
+        var local = upload ? source : destination;
+        if (string.IsNullOrWhiteSpace(local)) throw new ArgumentException("A local path is required.");
+        return new(MachineRegistration.ValidateName(parts[0]), "files", [], Path.GetFullPath(local), parts[1], upload);
+    }
+
+    public ProcessStartInfo Build(string host, string key)
+    {
+        var program = Local != null ? "scp" : Profile == "files" ? "sftp" : "ssh";
+        var certificate = key + "-cert.pub";
+        if (OperatingSystem.IsWindows()) certificate = certificate.Replace('\\', '/');
+        if (certificate.Any(char.IsWhiteSpace)) certificate = $"\"{certificate}\"";
+        var start = new ProcessStartInfo(program)
+        {
+            ArgumentList =
+            {
+                "-i", key, "-o", $"CertificateFile={certificate}", "-o", "IdentitiesOnly=yes", "-o", "IdentityAgent=none",
+                "-o", "ControlPath=none", "-o", "PreferredAuthentications=publickey"
+            }
+        };
+        if (Profile == "command") start.ArgumentList.Add("-T");
+        var target = $"pks@{host}";
+        if (Local == null)
+        {
+            start.ArgumentList.Add(target);
+            foreach (var arg in Command) start.ArgumentList.Add(arg);
+        }
+        else
+        {
+            var remote = $"{target}:{Remote}";
+            start.ArgumentList.Add(Upload ? Local : remote);
+            start.ArgumentList.Add(Upload ? remote : Local);
+        }
+        return start;
+    }
+}
