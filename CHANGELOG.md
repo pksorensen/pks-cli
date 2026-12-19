@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.29.0](https://github.com/pksorensen/pks-cli/compare/v7.28.0...v7.29.0) (2026-12-19)
+
+
+### Features
+
+* **machine:** pks machine enroll/unenroll/list/connect/copy — consent-gated SSH via pks-agent-signer ([f5f7936](https://github.com/pksorensen/pks-cli/commit/f5f793699c78f1a1a305b5015fced68a39d3c621))
+
 ## [7.28.0](https://github.com/pksorensen/pks-cli/compare/v7.27.1...v7.28.0) (2026-12-19)
 
 
