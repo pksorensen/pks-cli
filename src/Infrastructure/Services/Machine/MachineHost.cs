@@ -44,8 +44,15 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
         return result.StandardOutput.Trim();
     }
 
-    private Task<string> PowerShellAsync(string script) =>
-        RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {script}\"");
+    // A thrown PowerShell error arrives as a whole error record (position,
+    // CategoryInfo, ...). Show its first line, which is the message itself.
+    private async Task<string> PowerShellAsync(string script)
+    {
+        var result = await runner.RunAsync("powershell.exe", $"-NoProfile -NonInteractive -Command \"$ErrorActionPreference='Stop'; {script}\"");
+        if (result.ExitCode == 0) return result.StandardOutput.Trim();
+        var message = result.StandardError.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries).FirstOrDefault() ?? "powershell.exe failed";
+        throw new InvalidOperationException(message.StartsWith("At line:") ? result.StandardError.Trim() : message);
+    }
 
     public async Task CheckAdminAsync()
     {
@@ -73,6 +80,13 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
         {
             var state = (await PowerShellAsync($$"""
                 $server = Get-Service sshd -ErrorAction SilentlyContinue
+                if (!$server) {
+                    # Installed (or pending) but no service: installing again will not
+                    # help, and the plan would fail at "Service". Say why up front.
+                    $capability = try { (Get-WindowsCapability -Online -Name 'OpenSSH.Server*' -ErrorAction Stop | Select-Object -First 1).State } catch { $null }
+                    if ("$capability" -eq 'InstallPending') { throw 'OpenSSH Server is installed but waits for a Windows restart before the sshd service exists. Restart Windows, then run enroll again.' }
+                    if ("$capability" -eq 'Installed') { throw 'OpenSSH Server is installed but the sshd service is not registered. Remove and re-add OpenSSH Server under Settings > System > Optional features (or restart Windows), then run enroll again.' }
+                }
                 if (!$server) { 'Missing' } else { $server.Status }
                 $user = Get-LocalUser {{MachineLayout.Account}} -ErrorAction SilentlyContinue
                 if ($user -and (Get-LocalGroupMember -SID S-1-5-32-544 | Where-Object SID -eq $user.SID)) { throw '{{MachineLayout.Account}} must not be an administrator' }
@@ -223,8 +237,19 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
         {
             ArgumentList = { "/Online", "/Add-Capability", "/CapabilityName:OpenSSH.Server~~~~0.0.1.0", "/NoRestart" }
         };
-        if (await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None) != 0)
+        var exit = await ProcessRunner.RunInteractiveAsync(start, CancellationToken.None);
+        // 3010 = ERROR_SUCCESS_REBOOT_REQUIRED: installed, but not usable before a restart.
+        if (exit == 3010)
+            throw new InvalidOperationException("OpenSSH Server is installed but Windows needs a restart before the sshd service exists. Restart, then run enroll again.");
+        if (exit != 0)
             throw new InvalidOperationException("Installing OpenSSH Server failed. If Windows Update is blocked by policy, install it under Settings → System → Optional features, then run enroll again.");
+        // Seen on a Windows 11 laptop: the capability reported success and the
+        // next step found no sshd service. Stop here with the reason instead.
+        if (await PowerShellAsync("[bool](Get-Service sshd -ErrorAction SilentlyContinue)") != "True")
+            throw new InvalidOperationException(
+                "OpenSSH Server reports installed, but the sshd service is not registered. Check with: " +
+                "Get-WindowsCapability -Online -Name OpenSSH.Server*  — if State is InstallPending, restart Windows; " +
+                "if it is Installed, remove and re-add it under Settings → System → Optional features. Then run enroll again.");
     }
     public Task StartServerAsync() => PowerShellAsync("Set-Service sshd -StartupType Automatic; Start-Service sshd");
 
