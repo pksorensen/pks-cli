@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.31.0](https://github.com/pksorensen/pks-cli/compare/v7.30.0...v7.31.0) (2026-12-19)
+
+
+### Features
+
+* **machine:** guided enroll with progress; account sa-agentics, folder in the user profile ([5a6db49](https://github.com/pksorensen/pks-cli/commit/5a6db4946e957edcd9a09bc8362addde189952c7))
+* **release:** smaller pks binaries — drop ReadyToRun, ship a _dotnet variant ([a90db20](https://github.com/pksorensen/pks-cli/commit/a90db208ec28f2319cfbc427c5d158ff6f9e22d9))
+
 ## [7.30.0](https://github.com/pksorensen/pks-cli/compare/v7.29.0...v7.30.0) (2026-12-19)
 
 
