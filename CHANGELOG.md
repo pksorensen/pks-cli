@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.31.1](https://github.com/pksorensen/pks-cli/compare/v7.31.0...v7.31.1) (2026-12-19)
+
+
+### Bug Fixes
+
+* **machine:** install OpenSSH Server with dism.exe ([11bce82](https://github.com/pksorensen/pks-cli/commit/11bce82b015dcde01dda3a18115d160454528cdf))
+* **machine:** show Windows' own progress while OpenSSH Server installs ([404f83a](https://github.com/pksorensen/pks-cli/commit/404f83a66430b3853c6424cd096f6ee068781a35))
+
 ## [7.31.0](https://github.com/pksorensen/pks-cli/compare/v7.30.0...v7.31.0) (2026-12-19)
 
 
