@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.33.1](https://github.com/pksorensen/pks-cli/compare/v7.33.0...v7.33.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **machine:** pass the account name to Get-LocalUser in the Access step ([924e9a2](https://github.com/pksorensen/pks-cli/commit/924e9a298be13670663247306df8e96397940b0e))
+
 ## [7.33.0](https://github.com/pksorensen/pks-cli/compare/v7.32.2...v7.33.0) (2026-12-19)
 
 
