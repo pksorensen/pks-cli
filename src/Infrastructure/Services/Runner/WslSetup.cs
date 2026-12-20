@@ -191,8 +191,17 @@ internal sealed class WslSetup(IWslShell shell)
             Add("WSL update", "Inbox WSL", "wsl --update (systemd needs the current WSL)", () =>
                 Check(shell.RunInteractiveAsync("wsl.exe", "--update"), "Updating WSL"));
         if (!state.Distro)
-            Add("Ubuntu", "Not installed", $"wsl --install -d {Distro}: choose a Linux user name and password, then type exit", () =>
-                Check(shell.RunInteractiveAsync("wsl.exe", "--install", "-d", Distro), $"Installing {Distro}"));
+            Add("Ubuntu", "Not installed", $"wsl --install -d {Distro}: choose a Linux user name and password, then type exit", async () =>
+            {
+                await Check(shell.RunInteractiveAsync("wsl.exe", "--install", "-d", Distro), $"Installing {Distro}");
+                // When Windows still has to finish turning on WSL's own features, the install
+                // exits 0 with "changes take effect after a restart" and no distro exists yet:
+                // every later step would fail with WSL_E_DISTRO_NOT_FOUND. Seen on PX13 20/12.
+                var list = await shell.RunAsync("--list", "--quiet");
+                if (list.Exit != 0 || PickDistro(ParseDistros(list.Output)) is null)
+                    throw new WslSetupPausedException(
+                        $"{Distro} is not there yet: Windows has to restart to finish installing WSL. Restart, then run 'pks github runner init' again.");
+            });
         if (!state.Distro || !state.Systemd)
             Add("systemd", "Off", "[boot] systemd=true in /etc/wsl.conf, then restart the distro", async () =>
             {

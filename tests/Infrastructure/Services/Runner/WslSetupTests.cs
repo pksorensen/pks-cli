@@ -92,6 +92,25 @@ public class WslSetupTests
     }
 
     [Fact]
+    public async Task Ubuntu_install_that_needs_a_restart_pauses_before_systemd()
+    {
+        // PX13 20/12: the install exits 0, says a restart is needed, and no distro exists.
+        var shell = new FakeShell(new() { ["--list"] = (-1, NoDistros) });
+        var plan = new WslSetup(shell).Plan(new WslState(true, true, false), ContainerEngine.Engine);
+        await FluentActions.Awaiting(() => plan.ApplyAsync()).Should().ThrowAsync<WslSetupPausedException>().WithMessage("*Restart*");
+        shell.Interactive.Should().NotContain(c => c.Contains("-u root"));
+    }
+
+    [Fact]
+    public async Task Ubuntu_install_that_worked_goes_on_to_systemd()
+    {
+        var shell = new FakeShell(new() { ["--list"] = (0, "Ubuntu\n") });
+        var plan = new WslSetup(shell).Plan(new WslState(true, true, false), ContainerEngine.Engine);
+        await plan.ApplyAsync();
+        shell.Interactive.Should().Contain(c => c.Contains("systemd=true"));
+    }
+
+    [Fact]
     public void Ready_needs_engine_cli_and_pks()
     {
         WslSetup.ParseProbe(true, "user=a\ndocker=1\ndevcontainer=1\n").Ready.Should().BeFalse();
