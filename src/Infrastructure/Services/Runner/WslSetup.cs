@@ -114,6 +114,10 @@ internal sealed class WslSetup(IWslShell shell)
         NodeRuntime.AptInstallScript + " && npm install -g @devcontainers/cli";
 
     internal const string PksScript = "curl -fsSL https://agentics.dk/install/pks-cli.sh | bash";
+    // .NET needs ICU, and the WSL Ubuntu 26.04 image does not ship it: pks then dies at
+    // start with "Couldn't find a valid ICU package" (PX13 20/12). libicu-dev depends on
+    // whatever libicuNN the release has, so the name does not change between Ubuntu versions.
+    internal const string IcuScript = "dpkg -s libicu-dev >/dev/null 2>&1 || { apt-get update && apt-get install -y libicu-dev; }";
 
     // WSL appends the Windows PATH, where npm's shims and a Windows pks would also
     // answer `command -v`; a tool found under /mnt/ does not run in Linux, so it does not count.
@@ -125,7 +129,9 @@ internal sealed class WslSetup(IWslShell shell)
         "has podman && echo podman=1; " +
         "has docker && docker info >/dev/null 2>&1 && echo docker=1; " +
         "has devcontainer && echo devcontainer=1; " +
-        "{ has pks || test -x \"$HOME/.local/bin/pks\"; } && echo pks=1; true";
+        // Present is not enough: a pks that cannot start (no ICU) must count as missing.
+        "p=$(command -v pks); case \"$p\" in ''|/mnt/*) p=\"$HOME/.local/bin/pks\";; esac; " +
+        "\"$p\" --version >/dev/null 2>&1 && echo pks=1; true";
 
     public async Task<WslState> InspectAsync()
     {
@@ -243,7 +249,11 @@ internal sealed class WslSetup(IWslShell shell)
             Add("devcontainer CLI", "Missing", "Node.js 22 (if older or missing) + npm install -g @devcontainers/cli", () =>
                 Check(Root(DevcontainerScript), "Installing the devcontainer CLI"));
         if (!state.Pks)
-            Add("pks", "Missing in Ubuntu", PksScript, () => Check(AsUser(PksScript), "Installing pks in Ubuntu"));
+            Add("pks", "Missing in Ubuntu", "ICU (libicu-dev) + " + PksScript, async () =>
+            {
+                await Check(Root(IcuScript), "Installing ICU for .NET");
+                await Check(AsUser(PksScript), "Installing pks in Ubuntu");
+            });
         return plan;
     }
 

@@ -111,6 +111,18 @@ public class WslSetupTests
     }
 
     [Fact]
+    public async Task Pks_step_installs_icu_as_root_first()
+    {
+        // PX13 20/12: Ubuntu 26.04 in WSL has no ICU, and pks died at start without it.
+        var shell = new FakeShell(new());
+        var state = new WslState(true, true, true, "pks", Systemd: true, Docker: true, Dockerd: true, Devcontainer: true);
+        await new WslSetup(shell).Plan(state, ContainerEngine.Engine).ApplyAsync();
+        shell.Interactive.Should().HaveCount(2);
+        shell.Interactive[0].Should().Contain("-u root").And.Contain("libicu-dev");
+        shell.Interactive[1].Should().Contain("install/pks-cli.sh");
+    }
+
+    [Fact]
     public void Ready_needs_engine_cli_and_pks()
     {
         WslSetup.ParseProbe(true, "user=a\ndocker=1\ndevcontainer=1\n").Ready.Should().BeFalse();
