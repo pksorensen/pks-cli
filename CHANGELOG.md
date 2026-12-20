@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.36.1](https://github.com/pksorensen/pks-cli/compare/v7.36.0...v7.36.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **runner:** stop for a restart when Ubuntu is not there after wsl --install ([ed6c6a4](https://github.com/pksorensen/pks-cli/commit/ed6c6a4acac06a481502d41d347b0623d63a747b))
+
 ## [7.36.0](https://github.com/pksorensen/pks-cli/compare/v7.35.1...v7.36.0) (2026-12-20)
 
 
