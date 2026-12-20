@@ -157,4 +157,91 @@ public class GitHubActionsService : IGitHubActionsService
         var response = await _apiClient.GetAsync<WorkflowJobsResponse>(endpoint, cancellationToken);
         return response?.Jobs ?? new List<WorkflowJob>();
     }
+
+    /// <inheritdoc />
+    public async Task<ClaimRefResult> TryCreateRefAsync(
+        string owner, string repo, string name, string sha, CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAsync();
+        try
+        {
+            await _apiClient.PostAsync<GitRefResponse>(
+                $"repos/{owner}/{repo}/git/refs", new { @ref = $"refs/{name}", sha }, cancellationToken);
+            return ClaimRefResult.Created;
+        }
+        catch (GitHubApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.UnprocessableEntity)
+        {
+            // 422 is both "Reference already exists" and "Object does not exist" (a sha this
+            // repository does not have). Only the first is a claim held by someone else.
+            return ex.Message.Contains("already exists", StringComparison.OrdinalIgnoreCase)
+                ? ClaimRefResult.Exists
+                : ClaimRefResult.Invalid;
+        }
+        catch (GitHubApiException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Forbidden
+                                                or System.Net.HttpStatusCode.NotFound
+                                            && !ex.IsRateLimit)
+        {
+            return ClaimRefResult.NotPermitted;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<bool> DeleteRefAsync(
+        string owner, string repo, string name, CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAsync();
+        return await _apiClient.DeleteAsync($"repos/{owner}/{repo}/git/refs/{name}", cancellationToken);
+    }
+
+    /// <inheritdoc />
+    public async Task<IReadOnlyList<string>> ListRefsAsync(
+        string owner, string repo, string prefix, CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAsync();
+        var refs = await _apiClient.GetAsync<List<GitRefResponse>>(
+            $"repos/{owner}/{repo}/git/matching-refs/{prefix}", cancellationToken);
+        return refs?.Select(r => r.Ref).ToList() ?? new List<string>();
+    }
+
+    /// <inheritdoc />
+    public async Task<WorkflowJob?> GetJobAsync(
+        string owner, string repo, long jobId, CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAsync();
+        try
+        {
+            return await _apiClient.GetAsync<WorkflowJob>($"repos/{owner}/{repo}/actions/jobs/{jobId}", cancellationToken);
+        }
+        catch (GitHubApiException ex) when (ex.StatusCode == System.Net.HttpStatusCode.NotFound)
+        {
+            return null;
+        }
+    }
+
+    /// <inheritdoc />
+    public async Task<string?> GetDefaultBranchShaAsync(
+        string owner, string repo, CancellationToken cancellationToken = default)
+    {
+        await EnsureAuthenticatedAsync();
+        try
+        {
+            var commit = await _apiClient.GetAsync<CommitResponse>($"repos/{owner}/{repo}/commits/HEAD", cancellationToken);
+            return string.IsNullOrEmpty(commit?.Sha) ? null : commit.Sha;
+        }
+        catch (GitHubApiException ex) when (ex.StatusCode is System.Net.HttpStatusCode.Conflict
+                                                or System.Net.HttpStatusCode.NotFound)
+        {
+            return null; // 409: the repository is empty
+        }
+    }
+
+    private sealed class CommitResponse
+    {
+        public string Sha { get; set; } = string.Empty;
+    }
+
+    private sealed class GitRefResponse
+    {
+        public string Ref { get; set; } = string.Empty;
+    }
 }

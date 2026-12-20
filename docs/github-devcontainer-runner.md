@@ -135,6 +135,54 @@ The daemon output shows the job lifecycle:
  [10:33:13] Cleaned up container and clone directory
 ```
 
+## Several Machines, One Repository
+
+More than one machine may run `pks github runner start` for the same repositories —
+a second box for capacity, or a new box taking over from an old one. GitHub hands
+each job to exactly one runner, but the *daemon* decides to build a container before
+any runner exists, so without coordination every machine would build a devcontainer
+for every queued job and all but one would be thrown away.
+
+The daemons therefore **claim** a job before they dispatch it. The claim is a git ref
+in the job's own repository:
+
+```
+refs/pks-runner-claims/<job id>
+```
+
+Creating a ref is atomic on GitHub: the first create succeeds, every later one gets
+`422 Reference already exists`. That is the dequeue. The machine that created the
+ref builds the container; the others print once
+
+```
+owner/repo #<run>: 'build' is claimed by another runner machine — leaving it
+```
+
+and move on. Refs outside `heads/` and `tags/` are not cloned, fetched or listed as
+branches, and every claim points at a commit the repository already has, so a claim
+costs nothing.
+
+- **Release.** The claim is deleted when the job finishes, when the dispatch fails,
+  and when the daemon gives up on the job — so another machine can try.
+- **Lease.** A claim nobody releases (the machine died) is honoured for
+  **45 minutes**, counted from when another machine first saw it, then taken over.
+- **Crash.** Each daemon keeps `~/.pks-cli/runner-claims.txt` and releases what it
+  still held at its next start; at start it also removes claims on jobs that have
+  finished.
+- **Permission.** Claims need the GitHub App's **Contents: write**.
+  `pks github runner init` checks every switched-on repository and prints
+  `✓ owner/repo: claims OK`, and the daemon prints one summary line at start. A
+  repository where a ref cannot be created falls back to the old behaviour —
+  dispatch without a claim — and says so.
+- **Runner names** carry the machine: `pks-runner-<machine>-<job id>-<timestamp>`,
+  so one machine never cleans up a runner another machine registered.
+
+All machines serving a repository must run a version with claims. An older daemon
+ignores them and still builds a container for every job it sees.
+
+To retire a machine, stop its daemon with `pks github runner stop` (or Ctrl+C) rather
+than killing it, so its claims are released at once instead of after the lease.
+
 ## Managing Runners
 
 ```bash

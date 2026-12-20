@@ -81,7 +81,8 @@ public class RunnerDaemonServiceTests : IDisposable
             _mockApiClient.Object,
             _mockContainerPool.Object,
             _mockCoolifyTokenStore.Object,
-            _mockLogger.Object);
+            _mockLogger.Object,
+            claimJournalPath: Path.Combine(Path.GetTempPath(), $"pks-claims-{Guid.NewGuid():N}.txt"));
     }
 
     public void Dispose()
@@ -1387,7 +1388,7 @@ public class RunnerDaemonServiceTests : IDisposable
             RunId = 5,
             WorkflowJobId = 42,
             WorkflowJobName = "build",
-            RunnerName = "pks-runner-42-20260829120000",
+            RunnerName = RunnerDaemonService.RunnerNamePrefix + "42-20260829120000",
             StartedAt = startedAt,
             ClaimWaitStartedAt = claimWaitStartedAt
         };
@@ -1397,7 +1398,7 @@ public class RunnerDaemonServiceTests : IDisposable
         RunId = 5,
         WorkflowJobId = 42,
         WorkflowJobName = "fast",
-        RunnerName = "pks-runner-42-20260830080439",
+        RunnerName = RunnerDaemonService.RunnerNamePrefix + "42-20260830080439",
         StartedAt = DateTime.UtcNow.AddMinutes(-5),
         RunnerLabels = runnerLabels.Length > 0
             ? runnerLabels
@@ -1412,7 +1413,7 @@ public class RunnerDaemonServiceTests : IDisposable
         var state = IdleDispatch();
         var jobs = new List<WorkflowJob>
         {
-            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = "pks-runner-43-20260830080440",
+            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = RunnerDaemonService.RunnerNamePrefix + "43-20260830080440",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner", "agentics-live-www-devcontainer" } },
             new() { Id = 43, Name = "build-remotion-artifacts", Status = "queued",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner", "agentics-live-www-devcontainer" } }
@@ -1430,7 +1431,7 @@ public class RunnerDaemonServiceTests : IDisposable
         var state = IdleDispatch("self-hosted", "devcontainer-runner");
         var jobs = new List<WorkflowJob>
         {
-            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = "pks-runner-43-20260830080440",
+            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = RunnerDaemonService.RunnerNamePrefix + "43-20260830080440",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner" } },
             new() { Id = 43, Name = "deploy", Status = "queued",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner", "agentics-live-www-devcontainer" } }
@@ -1464,7 +1465,7 @@ public class RunnerDaemonServiceTests : IDisposable
         var state = IdleDispatch();
         var jobs = new List<WorkflowJob>
         {
-            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = "pks-runner-43-20260830080440",
+            new() { Id = 42, Name = "fast", Status = "in_progress", RunnerName = RunnerDaemonService.RunnerNamePrefix + "43-20260830080440",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner" } },
             new() { Id = 43, Name = "e2e", Status = "queued",
                     Labels = new List<string> { "self-hosted", "devcontainer-runner" } }

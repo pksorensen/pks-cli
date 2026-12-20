@@ -1,5 +1,6 @@
 using System.ComponentModel;
 using PKS.Infrastructure.Services;
+using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -175,9 +176,17 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
         await ApplyAsync(plan, settings.Labels);
         PrintResult(plan);
 
-        // ── 6. Next ──────────────────────────────────────────────────────────
+        // ── 6. Claims ────────────────────────────────────────────────────────
+        var enabled = (await _configService.ListRegistrationsAsync()).Where(r => r.Enabled).ToList();
+        if (enabled.Count > 0)
+        {
+            Console.WriteLine();
+            await CheckClaimsAsync(enabled);
+        }
+
+        // ── 7. Next ──────────────────────────────────────────────────────────
         Console.WriteLine();
-        var enabledCount = (await _configService.ListRegistrationsAsync()).Count(r => r.Enabled);
+        var enabledCount = enabled.Count;
         if (!machineReady)
         {
             DisplayWarning("The machine is not ready yet — fix the items marked ✗ above, then run 'pks github runner init' again.");
@@ -192,6 +201,32 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
         Console.MarkupLine("  Start taking jobs:  [cyan]pks github runner start[/]");
         Console.MarkupLine("  Workflows pick this machine with:  [cyan]runs-on: [[self-hosted, devcontainer-runner]][/]");
         return 0;
+    }
+
+    /// <summary>
+    /// Proves, per switched-on repository, that this machine's GitHub token can hold job claims,
+    /// so several runner machines can serve the same repository without two of them building a
+    /// container for the same job. See <see cref="JobClaimCoordinator"/>.
+    /// </summary>
+    private async Task CheckClaimsAsync(List<RunnerRegistration> registrations)
+    {
+        Console.MarkupLine("[bold]Job claims[/] [dim](lets several machines serve the same repositories)[/]");
+        var actions = new GitHubActionsService(_apiClient, _authService);
+        var claims = new JobClaimCoordinator(actions, Microsoft.Extensions.Logging.Abstractions.NullLogger.Instance);
+        foreach (var reg in registrations)
+        {
+            var name = $"{reg.Owner}/{reg.Repository}".EscapeMarkup();
+            try
+            {
+                var problem = await claims.ProbeAsync(reg, Environment.MachineName);
+                if (problem == null) DisplaySuccess($"{name}: claims OK");
+                else DisplayError($"{name}: {problem.EscapeMarkup()}");
+            }
+            catch (Exception ex)
+            {
+                DisplayWarning($"{name}: not checked — {ex.Message.EscapeMarkup()}");
+            }
+        }
     }
 
     // ── Windows: WSL2 ────────────────────────────────────────────────────────

@@ -14,6 +14,8 @@ public class RunnerDaemonService : IRunnerDaemonService
     private readonly INamedContainerPool _containerPool;
     private readonly ICoolifyTokenStore _coolifyTokenStore;
     private readonly ILogger<RunnerDaemonService> _logger;
+    private readonly JobClaimCoordinator _claims;
+    private readonly HashSet<long> _reportedForeignClaims = new();
 
     private static readonly HashSet<string> ReservedLabels = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -89,8 +91,12 @@ public class RunnerDaemonService : IRunnerDaemonService
     /// </remarks>
     internal const int MaxDispatchAttempts = 3;
 
-    /// <summary>Prefix every JIT runner this daemon mints carries, so it can recognise its own.</summary>
-    internal const string RunnerNamePrefix = "pks-runner-";
+    /// <summary>
+    /// Prefix every JIT runner this daemon mints carries, so it can recognise its own. It names the
+    /// machine: with several runner machines on the same repositories a shared prefix made each
+    /// daemon take the others' runners for its own when reconciling swaps.
+    /// </summary>
+    internal static readonly string RunnerNamePrefix = RunnerMachine.Prefix(Environment.MachineName);
 
     public event EventHandler<RunnerJobState>? JobStarted;
     public event EventHandler<RunnerJobState>? JobCompleted;
@@ -104,7 +110,8 @@ public class RunnerDaemonService : IRunnerDaemonService
         IGitHubApiClient apiClient,
         INamedContainerPool containerPool,
         ICoolifyTokenStore coolifyTokenStore,
-        ILogger<RunnerDaemonService> logger)
+        ILogger<RunnerDaemonService> logger,
+        string? claimJournalPath = null)
     {
         _configService = configService;
         _actionsService = actionsService;
@@ -114,6 +121,10 @@ public class RunnerDaemonService : IRunnerDaemonService
         _containerPool = containerPool;
         _coolifyTokenStore = coolifyTokenStore;
         _logger = logger;
+        _claims = new JobClaimCoordinator(actionsService, logger,
+            journalPath: claimJournalPath ?? Path.Combine(
+                Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".pks-cli", "runner-claims.txt"));
+        _claims.Notice += OnStatusChanged;
     }
 
     public RunnerDaemonStatus GetStatus()
@@ -201,6 +212,8 @@ public class RunnerDaemonService : IRunnerDaemonService
             _logger.LogWarning(ex, "Failed to discover existing named containers, continuing without recovery");
             OnStatusChanged("Container discovery failed, starting fresh");
         }
+
+        await PrepareClaimsAsync(enabledRegistrations, cancellationToken);
 
         try
         {
@@ -507,6 +520,21 @@ public class RunnerDaemonService : IRunnerDaemonService
                     break;
                 }
 
+                // Claim the job before building anything for it, so that only one runner machine
+                // does. See JobClaimCoordinator.
+                var claim = await _claims.TryClaimAsync(registration, job.Id, cancellationToken);
+                if (claim is ClaimDecision.HeldElsewhere or ClaimDecision.TryLater)
+                {
+                    _logger.LogDebug("Job {JobId} in {Repo}: {Claim}", job.Id, repoKey, claim);
+                    bool firstTime;
+                    lock (_lock) firstTime = _reportedForeignClaims.Add(job.Id);
+                    if (firstTime && claim == ClaimDecision.HeldElsewhere)
+                        OnStatusChanged($"{repoKey} #{run.Id}: '{job.Name}' is claimed by another runner machine — leaving it");
+                    continue;
+                }
+                if (claim == ClaimDecision.Dispatch)
+                    OnStatusChanged($"{repoKey} #{run.Id}: claimed '{job.Name}'");
+
                 // Extract container name from labels (non-reserved label = demand)
                 var containerName = ExtractContainerName(job.Labels);
 
@@ -546,6 +574,12 @@ public class RunnerDaemonService : IRunnerDaemonService
                 _dispatchAttempts.Remove(finished.Id);
                 _abandonedJobIds.Remove(finished.Id);
             }
+        }
+        foreach (var finished in jobs.Where(j =>
+            string.Equals(j.Status, "completed", StringComparison.OrdinalIgnoreCase)))
+        {
+            _claims.Forget(repoKey, finished.Id);
+            lock (_lock) _reportedForeignClaims.Remove(finished.Id);
         }
 
         ReconcileRunnerAssignments(repoKey, jobs);
@@ -818,8 +852,7 @@ public class RunnerDaemonService : IRunnerDaemonService
 
     /// <summary>Whether a runner name is one this daemon minted.</summary>
     internal static bool IsOurRunnerName(string? runnerName) =>
-        !string.IsNullOrEmpty(runnerName)
-        && runnerName.StartsWith(RunnerNamePrefix, StringComparison.OrdinalIgnoreCase);
+        RunnerMachine.IsMintedBy(runnerName, RunnerNamePrefix);
 
     /// <summary>
     /// GitHub's own matching rule: a runner may take a job when it carries every label the job asks
@@ -1036,17 +1069,29 @@ public class RunnerDaemonService : IRunnerDaemonService
         lock (_lock)
         {
             if (_abandonedJobIds.Contains(job.Id))
-                return;
+            {
+                attempt = -1;
+            }
+            else
+            {
+                attempt = _dispatchAttempts.TryGetValue(job.Id, out var previous) ? previous + 1 : 1;
+                _dispatchAttempts[job.Id] = attempt;
 
-            attempt = _dispatchAttempts.TryGetValue(job.Id, out var previous) ? previous + 1 : 1;
-            _dispatchAttempts[job.Id] = attempt;
+                if (attempt > MaxDispatchAttempts)
+                    _abandonedJobIds.Add(job.Id);
+            }
+        }
 
-            if (attempt > MaxDispatchAttempts)
-                _abandonedJobIds.Add(job.Id);
+        if (attempt < 0)
+        {
+            // Given up on earlier: let go of the claim so another machine may try it.
+            await _claims.ReleaseAsync(registration, job.Id);
+            return;
         }
 
         if (attempt > MaxDispatchAttempts)
         {
+            await _claims.ReleaseAsync(registration, job.Id);
             _logger.LogError(
                 "Giving up on job {JobId} for run {RunId} on {Repo}: {Attempts} dispatches and no runner claimed it",
                 job.Id, run.Id, repoKey, MaxDispatchAttempts);
@@ -1129,6 +1174,8 @@ public class RunnerDaemonService : IRunnerDaemonService
 
             if (jitRunnerId.HasValue)
                 await TryDeleteRunnerAsync(registration, jitRunnerId.Value);
+
+            await _claims.ReleaseAsync(registration, job.Id);
         }
     }
 
@@ -1296,7 +1343,63 @@ public class RunnerDaemonService : IRunnerDaemonService
         finally
         {
             DisposeDispatchCancellation(jobState);
+
+            // Whatever became of the dispatch, this machine is done with the job: a finished job
+            // needs no claim, and one still queued must be free for another machine to take.
+            await _claims.ReleaseAsync(dispatchInfo.Registration, job.Id);
         }
+    }
+
+    /// <summary>
+    /// At start: removes claims left on finished jobs, and checks that this machine's token can
+    /// hold claims at all in each repository, saying plainly where it cannot.
+    /// </summary>
+    private async Task PrepareClaimsAsync(List<RunnerRegistration> registrations, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var orphans = await _claims.ReleaseOrphansAsync(cancellationToken);
+            if (orphans > 0)
+                OnStatusChanged($"Released {orphans} claim(s) left by the previous daemon run");
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogWarning(ex, "Could not release claims left by the previous daemon run");
+        }
+
+        var ok = 0;
+        var swept = 0;
+        var problems = new List<string>();
+        foreach (var registration in registrations)
+        {
+            var repoKey = $"{registration.Owner}/{registration.Repository}";
+            try
+            {
+                var problem = await _claims.ProbeAsync(registration, Environment.MachineName, cancellationToken);
+                if (problem != null)
+                {
+                    problems.Add($"{repoKey} ({problem})");
+                    continue;
+                }
+                swept += await _claims.SweepAsync(registration, cancellationToken);
+                ok++;
+            }
+            catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+            {
+                throw;
+            }
+            catch (Exception ex)
+            {
+                // The daemon still claims per job; a failed check only means no report.
+                _logger.LogWarning(ex, "Could not check claims for {Repo}", repoKey);
+                problems.Add($"{repoKey} (not checked: {ex.Message})");
+            }
+        }
+
+        // One line, so a failure does not scroll out of the activity window behind 38 OKs.
+        var summary = $"Job claims OK in {ok}/{registrations.Count} repositories" +
+                      (swept > 0 ? $", {swept} stale claim(s) removed" : "");
+        OnStatusChanged(problems.Count == 0 ? summary : $"{summary}. Without claims: {string.Join("; ", problems)}");
     }
 
     /// <summary>
