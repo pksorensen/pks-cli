@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.35.1](https://github.com/pksorensen/pks-cli/compare/v7.35.0...v7.35.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **agentics-runner:** --no-prompt no longer stops at the startup cleanup question ([5764b55](https://github.com/pksorensen/pks-cli/commit/5764b55795ae06a7cbbc75146fcc05d127e1b3ac))
+
 ## [7.35.0](https://github.com/pksorensen/pks-cli/compare/v7.34.0...v7.35.0) (2026-12-20)
 
 
