@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.36.2](https://github.com/pksorensen/pks-cli/compare/v7.36.1...v7.36.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **runner:** install ICU in Ubuntu and only count a pks that starts ([f455bc6](https://github.com/pksorensen/pks-cli/commit/f455bc641b136f760e16e7b55f7169574c7c3207))
+
 ## [7.36.1](https://github.com/pksorensen/pks-cli/compare/v7.36.0...v7.36.1) (2026-12-20)
 
 
