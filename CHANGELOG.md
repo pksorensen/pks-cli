@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.37.1](https://github.com/pksorensen/pks-cli/compare/v7.37.0...v7.37.1) (2026-12-20)
+
+
+### Bug Fixes
+
+* **github:** only a 401 deletes the stored token, not a spent rate limit ([962bfd1](https://github.com/pksorensen/pks-cli/commit/962bfd1f911179c0da738af3b33bba885664f501))
+
 ## [7.37.0](https://github.com/pksorensen/pks-cli/compare/v7.36.2...v7.37.0) (2026-12-20)
 
 
