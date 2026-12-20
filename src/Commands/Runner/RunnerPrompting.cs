@@ -18,5 +18,11 @@ internal static class RunnerPrompting
     /// depends on it into "do nothing".</para>
     /// </summary>
     public static bool CanPrompt(IAnsiConsole console) =>
-        console.Profile.Capabilities.Interactive && !System.Console.IsInputRedirected;
+        console.Profile.Capabilities.Interactive && !InputRedirected();
+
+    /// <summary>
+    /// Whether stdin is redirected. A seam for tests, whose own stdin is always redirected and so
+    /// could never show what happens on a real terminal such as a tmux pane.
+    /// </summary>
+    internal static Func<bool> InputRedirected { get; set; } = () => System.Console.IsInputRedirected;
 }

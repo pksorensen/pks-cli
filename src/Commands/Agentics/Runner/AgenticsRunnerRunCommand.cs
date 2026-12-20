@@ -344,7 +344,13 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             // job-end cleanup, so startup is the only moment its leftovers get collected.
             if (_reaper is not null)
             {
-                await PKS.Commands.Runner.RunnerStartupSweep.RunAsync(_reaper, _console);
+                // --no-prompt is how a runner in a tmux pane says nobody is watching: the pane is a
+                // real terminal, so without this the sweep asks and the runner takes no jobs until
+                // somebody happens to look (four of nine runners on 2026-12-20).
+                await PKS.Commands.Runner.RunnerStartupSweep.RunAsync(
+                    _reaper, _console,
+                    surface: "agentics",
+                    canPrompt: settings.NoPrompt ? false : null);
 
                 // Then keep sweeping while the runner is up. Job containers are not removed when the
                 // job ends — a task can be resumed — but one a day old with nothing running in it is
