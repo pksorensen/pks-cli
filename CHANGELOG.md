@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.36.0](https://github.com/pksorensen/pks-cli/compare/v7.35.1...v7.36.0) (2026-12-20)
+
+
+### Features
+
+* **runner:** a running daemon picks up repositories switched on or off ([ae165ae](https://github.com/pksorensen/pks-cli/commit/ae165aeee85c2f77bcc0c71ca74572236b3b3a07))
+
 ## [7.35.1](https://github.com/pksorensen/pks-cli/compare/v7.35.0...v7.35.1) (2026-12-20)
 
 
