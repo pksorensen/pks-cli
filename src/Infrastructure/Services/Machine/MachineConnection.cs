@@ -14,7 +14,7 @@ internal sealed record TailnetDevice(string HostName, string? DNSName, bool Onli
 
     /// <summary>
     /// Windows' Environment.MachineName is the NetBIOS name, cut at 15 characters, while Tailscale
-    /// reports the full host name; machines enrolled before 7.33.2 were registered under the short one.
+    /// reports the full host name; machines enrolled before 7.34.0 were registered under the short one.
     /// </summary>
     public bool Is(string name) => Matches(name) || MatchesNetBiosName(name);
 
