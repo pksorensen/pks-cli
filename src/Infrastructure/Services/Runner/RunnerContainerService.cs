@@ -144,6 +144,11 @@ public class RunnerContainerService : IRunnerContainerService
                 errors.Add("Docker is not available or not running");
             }
         }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            // Not on PATH: that is an answer, not a fault, so no stack trace.
+            errors.Add("Docker is not installed");
+        }
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Failed to check Docker availability");
@@ -159,6 +164,10 @@ public class RunnerContainerService : IRunnerContainerService
             {
                 errors.Add("devcontainer CLI is not installed. Install with: npm install -g @devcontainers/cli");
             }
+        }
+        catch (System.ComponentModel.Win32Exception)
+        {
+            errors.Add("devcontainer CLI is not installed. Install with: npm install -g @devcontainers/cli");
         }
         catch (Exception ex)
         {

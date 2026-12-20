@@ -111,9 +111,7 @@ internal sealed class WslSetup(IWslShell shell)
         "apt-get update && apt-get install -y podman podman-docker && mkdir -p /etc/containers && touch /etc/containers/nodocker";
 
     internal const string DevcontainerScript =
-        "if ! command -v node >/dev/null || ! node -e 'process.exit(+process.versions.node.split(\".\")[0] < 20 ? 1 : 0)'; then " +
-        "curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs; fi && " +
-        "npm install -g @devcontainers/cli";
+        NodeRuntime.AptInstallScript + " && npm install -g @devcontainers/cli";
 
     internal const string PksScript = "curl -fsSL https://agentics.dk/install/pks-cli.sh | bash";
 

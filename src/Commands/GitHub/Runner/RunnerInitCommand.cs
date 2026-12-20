@@ -58,7 +58,7 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
         public string? Labels { get; set; }
 
         [CommandOption("-y|--yes")]
-        [Description("Install the devcontainer CLI with npm without asking, if it is missing")]
+        [Description("Install the devcontainer CLI without asking, if it is missing (on Ubuntu/Debian as root also Node.js 22 from NodeSource)")]
         public bool Yes { get; set; }
 
         [CommandOption("--engine <ENGINE>")]
@@ -376,33 +376,66 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
     {
         DisplayError("devcontainer CLI is missing");
 
-        var npmFound = true;
-        try { npmFound = (await _processRunner.RunAsync("npm", "--version")).ExitCode == 0; }
-        catch { npmFound = false; }
-
-        if (!npmFound)
+        string? nodeVersion = null;
+        try
         {
-            Console.MarkupLine("    Install Node.js 20+ first, then: [cyan]npm install -g @devcontainers/cli[/]");
+            var node = await _processRunner.RunAsync("node", "--version");
+            if (node.ExitCode == 0) nodeVersion = node.StandardOutput.Trim();
+        }
+        catch { /* not on PATH */ }
+
+        var action = NodeRuntime.Plan(nodeVersion,
+            isRoot: Environment.IsPrivilegedProcess,
+            hasApt: OperatingSystem.IsLinux() && File.Exists("/usr/bin/apt-get"));
+
+        if (action == NodeSetupAction.Instructions)
+        {
+            Console.MarkupLine(nodeVersion is null
+                ? $"    Node.js is not installed. The devcontainer CLI needs Node.js {NodeRuntime.MinimumText} or newer."
+                : $"    Node.js {nodeVersion.EscapeMarkup()} is too old: the devcontainer CLI needs {NodeRuntime.MinimumText} or newer.");
+            Console.MarkupLine("    On Ubuntu/Debian, as root: [cyan]curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs[/]");
+            Console.MarkupLine("    Then: [cyan]npm install -g @devcontainers/cli[/]  and run init again.");
             return false;
         }
 
+        var withNode = action == NodeSetupAction.InstallWithApt;
+        var what = withNode
+            ? (nodeVersion is null ? "Node.js 22 (NodeSource) and @devcontainers/cli" : $"Node.js 22 (NodeSource, replacing {nodeVersion}) and @devcontainers/cli")
+            : "@devcontainers/cli with npm";
         var install = yes || (Console.Profile.Capabilities.Interactive
-            && Console.Confirm("    Install it now with [cyan]npm install -g @devcontainers/cli[/]?", defaultValue: true));
+            && Console.Confirm($"    Install {what.EscapeMarkup()} now?", defaultValue: true));
         if (!install)
         {
-            Console.MarkupLine("    Install it with: [cyan]npm install -g @devcontainers/cli[/]");
+            if (withNode)
+                Console.MarkupLine("    Install Node.js 22: [cyan]curl -fsSL https://deb.nodesource.com/setup_22.x | bash - && apt-get install -y nodejs[/]");
+            Console.MarkupLine("    Install the CLI: [cyan]npm install -g @devcontainers/cli[/]  (or rerun init with [cyan]-y[/])");
             return false;
         }
 
-        var result = await WithSpinnerAsync("Installing @devcontainers/cli...", () =>
-            _processRunner.RunAsync("npm", "install -g @devcontainers/cli"));
+        ProcessResult result;
+        if (withNode)
+        {
+            // Through bash, base64-encoded: the script carries both quote kinds, and the argument
+            // string of a .NET process is re-parsed before bash ever sees it.
+            var script = "export DEBIAN_FRONTEND=noninteractive; " + NodeRuntime.AptInstallScript +
+                         " && npm install -g @devcontainers/cli";
+            var b64 = Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(script));
+            result = await WithSpinnerAsync("Installing Node.js 22 and @devcontainers/cli...", () =>
+                _processRunner.RunAsync("bash", $"-c \"echo {b64} | base64 -d | bash\""));
+        }
+        else
+        {
+            result = await WithSpinnerAsync("Installing @devcontainers/cli...", () =>
+                _processRunner.RunAsync("npm", "install -g @devcontainers/cli"));
+        }
+
         if (result.ExitCode == 0)
         {
-            DisplaySuccess("devcontainer CLI installed");
+            DisplaySuccess(withNode ? "Node.js 22 and the devcontainer CLI installed" : "devcontainer CLI installed");
             return true;
         }
 
-        DisplayError("npm install failed");
+        DisplayError(withNode ? "Installing Node.js or the devcontainer CLI failed" : "npm install failed");
         if (result.StandardError.Contains("EACCES", StringComparison.Ordinal))
             Console.MarkupLine("    npm's global folder is not writable. Use a Node version manager (nvm, fnm) or [cyan]npm config set prefix ~/.local[/].");
         else

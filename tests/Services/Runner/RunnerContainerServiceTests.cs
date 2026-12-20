@@ -126,6 +126,30 @@ public class RunnerContainerServiceTests : IDisposable
         error.Should().NotBeNullOrEmpty();
     }
 
+    // Seen on a fresh Ubuntu 24.04 runner box 2026-12-20: Process.Start throws Win32Exception (2)
+    // for a binary that is not on PATH, and `pks github runner init` printed the whole stack trace
+    // as a warning above its own "devcontainer CLI is missing" line.
+    [Theory]
+    [InlineData("docker", "version")]
+    [InlineData("devcontainer", "--version")]
+    public async Task CheckPrerequisitesAsync_WhenBinaryIsNotOnPath_ReportsMissingWithoutAWarning(string command, string args)
+    {
+        _mockProcessRunner
+            .Setup(r => r.RunAsync(It.IsAny<string>(), It.IsAny<string>(), null, It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new ProcessResult(0, "ok", ""));
+        _mockProcessRunner
+            .Setup(r => r.RunAsync(command, args, null, It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new System.ComponentModel.Win32Exception(2, "No such file or directory"));
+
+        var (dockerAvailable, devcontainerAvailable, error) = await _service.CheckPrerequisitesAsync();
+
+        (command == "docker" ? dockerAvailable : devcontainerAvailable).Should().BeFalse();
+        error.Should().Contain("not installed");
+        _mockLogger.Verify(l => l.Log(
+            LogLevel.Warning, It.IsAny<EventId>(), It.IsAny<It.IsAnyType>(),
+            It.IsAny<Exception?>(), It.IsAny<Func<It.IsAnyType, Exception?, string>>()), Times.Never);
+    }
+
     #endregion
 
     #region ExecuteJobAsync
