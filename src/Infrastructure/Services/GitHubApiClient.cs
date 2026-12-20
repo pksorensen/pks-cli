@@ -78,6 +78,14 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
     private readonly JsonSerializerOptions _jsonOptions;
     private readonly SemaphoreSlim _rateLimitSemaphore;
     private string? _accessToken;
+
+    // Conditional-GET cache: endpoint -> (ETag, body) of the last 200. A 304 Not Modified does
+    // not count against GitHub's primary rate limit, and the runner daemon re-polls every
+    // registered repository on a fixed interval, so revalidating is what keeps many repositories
+    // inside one token's hourly quota. Bodies are tied to the credential that read them, so a
+    // token change empties the cache. Bounded: cleared wholesale when it grows past the cap.
+    private const int EtagCacheCap = 1024;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, (string ETag, string Body)> _etagCache = new();
     private GitHubRateLimit? _cachedRateLimit;
     private DateTime _rateLimitCacheExpiry;
 
@@ -106,8 +114,15 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
     public async Task<T?> GetAsync<T>(string endpoint, CancellationToken cancellationToken = default) where T : class
     {
         return await ExecuteWithRetryAsync<T>(
-            () => _httpClient.GetAsync(endpoint, cancellationToken),
-            cancellationToken);
+            () =>
+            {
+                var request = new HttpRequestMessage(HttpMethod.Get, endpoint);
+                if (_etagCache.TryGetValue(endpoint, out var cached))
+                    request.Headers.TryAddWithoutValidation("If-None-Match", cached.ETag);
+                return _httpClient.SendAsync(request, cancellationToken);
+            },
+            cancellationToken,
+            etagKey: endpoint);
     }
 
     public async Task<T?> PostAsync<T>(string endpoint, object? body = null, CancellationToken cancellationToken = default) where T : class
@@ -196,6 +211,8 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
 
     public void SetAuthenticationToken(string accessToken)
     {
+        if (!string.Equals(_accessToken, accessToken, StringComparison.Ordinal))
+            _etagCache.Clear();
         _accessToken = accessToken;
         _httpClient.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("token", accessToken);
     }
@@ -212,13 +229,15 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
 
     public void ClearAuthenticationToken()
     {
+        _etagCache.Clear();
         _accessToken = null;
         _httpClient.DefaultRequestHeaders.Authorization = null;
     }
 
     private async Task<T?> ExecuteWithRetryAsync<T>(
         Func<Task<HttpResponseMessage>> requestFunc,
-        CancellationToken cancellationToken) where T : class
+        CancellationToken cancellationToken,
+        string? etagKey = null) where T : class
     {
         Exception? lastException = null;
 
@@ -237,6 +256,20 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
                 // Update rate limit cache from response headers
                 UpdateRateLimitFromHeaders(response);
 
+                if (etagKey != null && response.StatusCode == HttpStatusCode.NotModified)
+                {
+                    // The entry can vanish between sending and here (token change, cap reset);
+                    // ask again without a validator rather than fail the call.
+                    if (!_etagCache.TryGetValue(etagKey, out var unchanged))
+                    {
+                        if (attempt < _retryPolicy.MaxRetries) continue;
+                        return default(T);
+                    }
+                    return string.IsNullOrEmpty(unchanged.Body)
+                        ? default(T)
+                        : JsonSerializer.Deserialize<T>(unchanged.Body, _jsonOptions);
+                }
+
                 // Handle specific HTTP status codes
                 if (response.IsSuccessStatusCode)
                 {
@@ -246,6 +279,8 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
                     }
 
                     var content = await response.Content.ReadAsStringAsync(cancellationToken);
+                    if (etagKey != null)
+                        RememberEtag(etagKey, response, content);
                     if (string.IsNullOrEmpty(content))
                     {
                         return default(T);
@@ -422,6 +457,19 @@ public class GitHubApiClient : IGitHubApiClient, IDisposable
 
         var json = JsonSerializer.Serialize(body, _jsonOptions);
         return new StringContent(json, Encoding.UTF8, "application/json");
+    }
+
+    private void RememberEtag(string endpoint, HttpResponseMessage response, string content)
+    {
+        var etag = response.Headers.ETag?.ToString();
+        if (string.IsNullOrEmpty(etag))
+        {
+            _etagCache.TryRemove(endpoint, out _);
+            return;
+        }
+        if (_etagCache.Count >= EtagCacheCap && !_etagCache.ContainsKey(endpoint))
+            _etagCache.Clear();
+        _etagCache[endpoint] = (etag, content);
     }
 
     private void ConfigureHttpClient()
