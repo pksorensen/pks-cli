@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.34.0](https://github.com/pksorensen/pks-cli/compare/v7.33.2...v7.34.0) (2026-12-20)
+
+
+### Features
+
+* **machine:** connect and copy by label; find Windows machines by their full host name ([01e0b4b](https://github.com/pksorensen/pks-cli/commit/01e0b4b40187718243d3545edc5864b2442d8610))
+
 ## [7.33.2](https://github.com/pksorensen/pks-cli/compare/v7.33.1...v7.33.2) (2026-12-20)
 
 
