@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.33.2](https://github.com/pksorensen/pks-cli/compare/v7.33.1...v7.33.2) (2026-12-20)
+
+
+### Bug Fixes
+
+* **runner:** init installs Node.js 22 and the devcontainer CLI on a fresh Linux host ([406e528](https://github.com/pksorensen/pks-cli/commit/406e528f789a5aacb092eaf4e81de2d99a1b8e54))
+
 ## [7.33.1](https://github.com/pksorensen/pks-cli/compare/v7.33.0...v7.33.1) (2026-12-20)
 
 
