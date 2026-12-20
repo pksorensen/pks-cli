@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.37.0](https://github.com/pksorensen/pks-cli/compare/v7.36.2...v7.37.0) (2026-12-20)
+
+
+### Features
+
+* **github:** revalidate GETs with ETags so 304s spare the rate limit ([3e49db6](https://github.com/pksorensen/pks-cli/commit/3e49db60496d5b2ddfad604d8b816222046e4988))
+
 ## [7.36.2](https://github.com/pksorensen/pks-cli/compare/v7.36.1...v7.36.2) (2026-12-20)
 
 
