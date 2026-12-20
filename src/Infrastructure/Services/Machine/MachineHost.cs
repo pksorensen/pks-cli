@@ -314,7 +314,7 @@ internal sealed class MachineHost(IProcessRunner runner) : IMachineHost
 
     public Task GrantAccessAsync(string folder, bool grant) => PowerShellAsync($$"""
         $acl = Get-Acl -LiteralPath '{{folder}}'
-        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new((Get-LocalUser {MachineLayout.Account}).SID, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
+        $rule = [System.Security.AccessControl.FileSystemAccessRule]::new((Get-LocalUser {{MachineLayout.Account}}).SID, 'Modify', 'ContainerInherit,ObjectInherit', 'None', 'Allow')
         $acl.{{(grant ? "AddAccessRule" : "RemoveAccessRuleSpecific")}}($rule)
         Set-Acl -LiteralPath '{{folder}}' -AclObject $acl
         """);
