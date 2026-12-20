@@ -444,6 +444,7 @@ public class GitHubAuthenticationService : IGitHubAuthenticationService
             return new GitHubTokenValidation
             {
                 IsValid = false,
+                IsRejected = response.StatusCode == System.Net.HttpStatusCode.Unauthorized,
                 ErrorMessage = $"Token validation failed: {response.StatusCode}",
                 ValidatedAt = DateTime.UtcNow
             };
@@ -574,10 +575,18 @@ public class GitHubAuthenticationService : IGitHubAuthenticationService
         if (storedToken.LastValidated < DateTime.UtcNow.AddHours(-1))
         {
             var validation = await ValidateTokenAsync(storedToken.AccessToken.Reveal()!);
-            if (!validation.IsValid)
+            if (validation.IsRejected)
             {
                 await ClearStoredTokenAsync(associatedUser);
                 return false;
+            }
+            if (!validation.IsValid)
+            {
+                // The check failed, not the credential: a spent rate limit answers 403, and an outage
+                // or no network says nothing at all. Deleting the token here logged both runner hosts
+                // out on 2026-12-20. Keep it, leave LastValidated alone so the next call checks again.
+                _logger.LogWarning("Could not re-validate the stored GitHub token ({Error}); keeping it", validation.ErrorMessage);
+                return true;
             }
 
             // Update validation timestamp

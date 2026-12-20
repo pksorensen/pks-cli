@@ -37,6 +37,11 @@ public class GitHubConfiguration
 public class GitHubTokenValidation
 {
     public bool IsValid { get; set; }
+    /// <summary>
+    /// True only when GitHub rejected the credential itself (401). A 403 from a spent rate limit,
+    /// a 5xx or a network failure leaves this false: the check failed, not the token.
+    /// </summary>
+    public bool IsRejected { get; set; }
     public string[] Scopes { get; set; } = Array.Empty<string>();
     public DateTime ValidatedAt { get; set; }
     public string? ErrorMessage { get; set; }
