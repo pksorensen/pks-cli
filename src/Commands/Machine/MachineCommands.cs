@@ -172,7 +172,7 @@ internal sealed class MachineEnrollCommand(MachineSigner signer, IMachineHost ho
                 settings.Folder ??= previous.Folder;
             }
             settings.Name ??= Output.Prompt(new TextPrompt<string>("Machine name:")
-                .DefaultValue(MachineRegistration.Sanitize(Environment.MachineName)));
+                .DefaultValue(MachineRegistration.DefaultName()));
             settings.Label ??= Output.Prompt(new TextPrompt<string>("Label shown on your phone:")
                 .DefaultValue(previous?.Label ?? registered?.Label ?? settings.Name));
             settings.Folder ??= Output.Prompt(new TextPrompt<string>($"Folder {MachineLayout.Account} can see:")

@@ -11,6 +11,15 @@ internal sealed record TailnetDevice(string HostName, string? DNSName, bool Onli
         : TailscaleIPs?.FirstOrDefault() ?? throw new InvalidDataException($"Missing Tailscale address for {Name}.");
 
     public bool Matches(string name) => Name == name || string.Equals(DNSName?.Split('.')[0], name, StringComparison.OrdinalIgnoreCase);
+
+    /// <summary>
+    /// Windows' Environment.MachineName is the NetBIOS name, cut at 15 characters, while Tailscale
+    /// reports the full host name; machines enrolled before 7.33.2 were registered under the short one.
+    /// </summary>
+    public bool Is(string name) => Matches(name) || MatchesNetBiosName(name);
+
+    public bool MatchesNetBiosName(string name) =>
+        name.Length == 15 && HostName.Length > 15 && MachineRegistration.Sanitize(HostName[..15]) == name;
 }
 
 internal sealed record TailnetStatus(string BackendState, TailnetDevice? Self, Dictionary<string, TailnetDevice>? Peer)
@@ -20,11 +29,30 @@ internal sealed record TailnetStatus(string BackendState, TailnetDevice? Self, D
     public bool Installed => BackendState != NotInstalled;
     public IEnumerable<TailnetDevice> Devices => (Peer?.Values.AsEnumerable() ?? []).Concat(Self == null ? [] : [Self]);
 
+    /// <summary>
+    /// What the user typed — the enrolled name, the label shown on the phone ("Lab PC" or lab-pc)
+    /// or the Tailscale name — to the enrolled name the signer knows.
+    /// </summary>
+    public string Identify(string typed, IReadOnlyList<MachineRegistration> machines)
+    {
+        var byName = machines.Where(m => m.Name == typed).ToArray();
+        if (byName.Length == 1) return byName[0].Name;
+        var byLabel = machines.Where(m => string.Equals(m.Label, typed, StringComparison.OrdinalIgnoreCase)
+            || MachineRegistration.Sanitize(m.Label) == MachineRegistration.Sanitize(typed)).ToArray();
+        if (byLabel.Length == 1) return byLabel[0].Name;
+        if (byLabel.Length > 1)
+            throw new InvalidOperationException($"More than one machine is labelled '{typed}': {string.Join(", ", byLabel.Select(m => m.Name))}. Use its name.");
+        var byDevice = machines.Where(m => Devices.Any(d => d.Is(m.Name) && d.Matches(typed))).ToArray();
+        if (byDevice.Length == 1) return byDevice[0].Name;
+        throw new InvalidOperationException($"No enrolled machine is named or labelled '{typed}'. See 'pks machine list'.");
+    }
+
     public string Resolve(string name)
     {
         if (!Installed) throw new InvalidOperationException("Install Tailscale first: https://tailscale.com/download");
         if (!Running) throw new InvalidOperationException("Tailscale is not running. Run 'tailscale up' first.");
         var devices = Devices.Where(device => device.Matches(name)).ToArray();
+        if (devices.Length == 0) devices = Devices.Where(device => device.MatchesNetBiosName(name)).ToArray();
         if (devices.Length != 1) throw new InvalidOperationException($"Expected exactly one Tailscale device named '{name}', found {devices.Length}.");
         var host = devices[0].Host;
         if (!Regex.IsMatch(host, @"\A[a-zA-Z0-9][a-zA-Z0-9.-]*\z")) throw new InvalidDataException("Invalid tailnet host.");

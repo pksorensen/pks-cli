@@ -23,8 +23,8 @@ internal sealed class MachineListCommand(MachineSigner signer, IProcessRunner ru
             device == null ? "—" : device.Online ? "yes" : "no", device?.Host.EscapeMarkup() ?? "—",
             device == null ? "[yellow]signer only[/]" : machine == null ? "[yellow]tailnet only[/]" : "both");
         foreach (var machine in machines.OrderBy(item => item.Name))
-            foreach (var device in status.Devices.Where(item => item.Matches(machine.Name)).DefaultIfEmpty()) Row(machine, device);
-        foreach (var device in status.Devices.Where(item => !machines.Any(machine => item.Matches(machine.Name)))) Row(null, device);
+            foreach (var device in status.Devices.Where(item => item.Is(machine.Name)).DefaultIfEmpty()) Row(machine, device);
+        foreach (var device in status.Devices.Where(item => !machines.Any(machine => item.Is(machine.Name)))) Row(null, device);
         Output.Write(table);
         return 0;
     }
@@ -56,10 +56,11 @@ internal abstract class MachineAccessCommand<T>(MachineSigner signer, IProcessRu
         try
         {
             var status = await TailscaleService.ReadStatusAsync(runner, cancel.Token);
-            var host = status.Resolve(connection.Machine);
+            var machine = status.Identify(connection.Machine, await Signer.ListAsync());
+            var host = status.Resolve(machine);
             await guard.RequireAsync(new ActionRequest(ActionIds.SshConnect, $"{connection.Profile} access to {PKS.Infrastructure.Services.Machine.MachineLayout.Account}@{host}"), cancel.Token);
             var client = new MachineCertificateClient(Signer, Output);
-            return await client.RunAsync(connection.Machine, connection.Profile, settings.Reason, TimeSpan.FromSeconds(settings.Timeout),
+            return await client.RunAsync(machine, connection.Profile, settings.Reason, TimeSpan.FromSeconds(settings.Timeout),
                 (key, ct) => ProcessRunner.RunInteractiveAsync(connection.Build(host, key), ct), cancel.Token);
         }
         finally { Console.CancelKeyPress -= Interrupt; }

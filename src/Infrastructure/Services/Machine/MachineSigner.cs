@@ -9,6 +9,9 @@ namespace PKS.Infrastructure.Services.Machine;
 
 internal sealed record MachineRegistration(string Name, string Label, string Os, string[] Profiles, string FilesForceCommand = "internal-sftp")
 {
+    /// <summary>The full host name (the one Tailscale shows), not Windows' 15-character NetBIOS name.</summary>
+    public static string DefaultName() => Sanitize(System.Net.Dns.GetHostName());
+
     public static string Sanitize(string hostname)
     {
         var name = Regex.Replace(hostname.ToLowerInvariant(), "[^a-z0-9-]+", "-").Trim('-');

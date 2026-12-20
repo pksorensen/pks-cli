@@ -66,6 +66,8 @@ pks machine copy report.txt lab:/files/report.txt --reason "Upload report"
 pks machine copy lab:/files/report.txt ./download.txt
 ```
 
+Name the machine by its enrolled name, by the label shown on your phone (`"Lab PC"` or `lab-pc`), or by its Tailscale name. `pks machine list` shows all three. A Windows machine enrolled before 7.33.2 was registered under its 15-character NetBIOS name; it is still found.
+
 `list` marks devices found only in the signer or only on the tailnet. `connect` defaults to interactive SFTP. For `copy`, exactly one path must start with `machine:`. Verify the SSH host fingerprint on first connection. Approve the machine, profile and key on your phone. Use `--timeout 60` to change the approval wait from 120 seconds; it does not limit the session length.
 
 To allow commands or a shell, explicitly enroll with `--profiles files,command,shell` on the destination. **This removes the files-only chroot.** Use actual host paths for file transfers. `command` allows arbitrary commands without a PTY; it is not a sandbox. `shell` permits a terminal.

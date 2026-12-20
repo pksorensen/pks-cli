@@ -94,7 +94,7 @@ internal sealed class MachineEnrollment(IMachineHost host, MachineSigner signer)
         Progress("Checking administrator rights");
         await host.CheckAdminAsync();
         var previous = Load();
-        name = MachineRegistration.ValidateName(name ?? MachineRegistration.Sanitize(Environment.MachineName));
+        name = MachineRegistration.ValidateName(name ?? MachineRegistration.DefaultName());
         folder ??= Layout.DefaultFolder;
         ValidateFolder(folder);
         if (previous != null && (previous.Name != name || previous.Folder != folder))
