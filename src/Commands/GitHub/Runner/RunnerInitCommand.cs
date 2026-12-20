@@ -198,7 +198,7 @@ public class RunnerInitCommand : RunnerCommand<RunnerInitCommand.Settings>
             return 0;
         }
         DisplaySuccess($"Ready. {enabledCount} repositor{(enabledCount == 1 ? "y" : "ies")} switched on.");
-        Console.MarkupLine("  Start taking jobs:  [cyan]pks github runner start[/]");
+        Console.MarkupLine("  Start taking jobs:  [cyan]pks github runner start[/]  [dim](a daemon already running picks the change up by itself)[/]");
         Console.MarkupLine("  Workflows pick this machine with:  [cyan]runs-on: [[self-hosted, devcontainer-runner]][/]");
         return 0;
     }

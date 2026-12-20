@@ -86,7 +86,11 @@ public class RunnerConfigurationService : IRunnerConfigurationService
 
             configuration.LastModified = DateTime.UtcNow;
             var json = JsonSerializer.Serialize(configuration, JsonOptions);
-            await File.WriteAllTextAsync(_configFilePath, json);
+            // Write-then-rename: a running daemon re-reads this file every poll, and a plain
+            // WriteAllText truncates first, so it could read an empty file mid-write.
+            var temp = _configFilePath + $".{Environment.ProcessId}.tmp";
+            await File.WriteAllTextAsync(temp, json);
+            File.Move(temp, _configFilePath, overwrite: true);
 
             _logger.LogDebug("Saved configuration with {Count} registrations to {Path}",
                 configuration.Registrations.Count, _configFilePath);

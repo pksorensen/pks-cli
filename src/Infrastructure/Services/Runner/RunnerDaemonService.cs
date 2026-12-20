@@ -213,6 +213,7 @@ public class RunnerDaemonService : IRunnerDaemonService
             OnStatusChanged("Container discovery failed, starting fresh");
         }
 
+        await ReleaseOrphanClaimsAsync(cancellationToken);
         await PrepareClaimsAsync(enabledRegistrations, cancellationToken);
 
         try
@@ -244,6 +245,8 @@ public class RunnerDaemonService : IRunnerDaemonService
             {
                 // Collect completed tasks
                 CollectCompletedJobs();
+
+                (config, registrations) = await ReloadRegistrationsAsync(config, registrations, cancellationToken);
 
                 // Proactive token refresh: refresh if within 5 minutes of expiry,
                 // if ExpiresAt is unknown (null), or if the token is older than 4 hours.
@@ -1354,7 +1357,7 @@ public class RunnerDaemonService : IRunnerDaemonService
     /// At start: removes claims left on finished jobs, and checks that this machine's token can
     /// hold claims at all in each repository, saying plainly where it cannot.
     /// </summary>
-    private async Task PrepareClaimsAsync(List<RunnerRegistration> registrations, CancellationToken cancellationToken)
+    private async Task ReleaseOrphanClaimsAsync(CancellationToken cancellationToken)
     {
         try
         {
@@ -1366,6 +1369,55 @@ public class RunnerDaemonService : IRunnerDaemonService
         {
             _logger.LogWarning(ex, "Could not release claims left by the previous daemon run");
         }
+    }
+
+    /// <summary>
+    /// Re-reads runners.json, so `pks github runner init --enable/--disable` takes effect on a
+    /// running daemon. Moving a repository between machines would otherwise need a restart, which
+    /// stops polling every other repository on the machine. Jobs already dispatched for a repository
+    /// that was switched off run to the end; they hold their own registration.
+    /// </summary>
+    private async Task<(RunnerConfiguration Config, List<RunnerRegistration> Registrations)> ReloadRegistrationsAsync(
+        RunnerConfiguration config, List<RunnerRegistration> registrations, CancellationToken cancellationToken)
+    {
+        RunnerConfiguration fresh;
+        try
+        {
+            fresh = await _configService.LoadAsync();
+        }
+        catch (Exception ex) when (ex is not OperationCanceledException)
+        {
+            _logger.LogDebug(ex, "Could not re-read the runner configuration; keeping the current one");
+            return (config, registrations);
+        }
+
+        // An unreadable file comes back as an empty configuration. Dropping every repository on
+        // that would be the wrong guess; switching the last one off is rare enough to need a restart.
+        if (fresh.Registrations.Count == 0 && registrations.Count > 0)
+            return (config, registrations);
+
+        static string Key(RunnerRegistration r) => $"{r.Owner}/{r.Repository}".ToLowerInvariant();
+        var next = fresh.Registrations.Where(r => r.Enabled).ToList();
+        var before = registrations.Select(Key).ToHashSet();
+        var after = next.Select(Key).ToHashSet();
+        var added = next.Where(r => !before.Contains(Key(r))).ToList();
+        var removed = registrations.Where(r => !after.Contains(Key(r))).ToList();
+
+        if (added.Count == 0 && removed.Count == 0)
+            return (fresh, registrations);
+
+        var changes = added.Select(r => $"+{r.Owner}/{r.Repository}")
+            .Concat(removed.Select(r => $"-{r.Owner}/{r.Repository}"));
+        OnStatusChanged($"Repositories changed ({string.Join(", ", changes)}), now watching {next.Count}");
+
+        if (added.Count > 0)
+            await PrepareClaimsAsync(added, cancellationToken);
+
+        return (fresh, next);
+    }
+
+    private async Task PrepareClaimsAsync(List<RunnerRegistration> registrations, CancellationToken cancellationToken)
+    {
 
         var ok = 0;
         var swept = 0;

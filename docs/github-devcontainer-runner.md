@@ -180,6 +180,12 @@ costs nothing.
 All machines serving a repository must run a version with claims. An older daemon
 ignores them and still builds a container for every job it sees.
 
+A running daemon re-reads `~/.pks-cli/runners.json` on every poll, so moving a repository
+between machines needs no restart: `pks github runner init --enable owner/repo -y` on the new
+machine, `--disable owner/repo -y` on the old one. The daemon says
+`Repositories changed (+owner/repo), now watching N`. A job already running for a repository
+that was switched off runs to the end.
+
 To retire a machine, stop its daemon with `pks github runner stop` (or Ctrl+C) rather
 than killing it, so its claims are released at once instead of after the lease.
 
