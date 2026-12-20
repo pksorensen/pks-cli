@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.35.0](https://github.com/pksorensen/pks-cli/compare/v7.34.0...v7.35.0) (2026-12-20)
+
+
+### Features
+
+* **runner:** claim jobs with a git ref so several runner machines can share repositories ([3a8ebc7](https://github.com/pksorensen/pks-cli/commit/3a8ebc7cca1e0da9f230ecce621765fad951004c))
+
 ## [7.34.0](https://github.com/pksorensen/pks-cli/compare/v7.33.2...v7.34.0) (2026-12-20)
 
 
