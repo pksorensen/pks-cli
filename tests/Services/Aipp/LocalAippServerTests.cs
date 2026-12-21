@@ -13,6 +13,7 @@ namespace PKS.CLI.Tests.Services.Aipp;
 
 /// <summary>The real server on a free port, with a gateway that is played by a handler.</summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public sealed class LocalAippServerTests : IAsyncLifetime
 {

@@ -12,6 +12,7 @@ using Xunit;
 namespace PKS.CLI.Tests.Services.Aipp;
 
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public sealed class AippConnectorTests : IDisposable
 {
