@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.39.0](https://github.com/pksorensen/pks-cli/compare/v7.38.0...v7.39.0) (2026-12-21)
+
+
+### Features
+
+* **aipp:** pks aipp runs a local AI endpoint without keys, with your own access behind it ([5ad61fb](https://github.com/pksorensen/pks-cli/commit/5ad61fbda1567296d3d197f6c4a8de4dc0960d63))
+
 ## [7.38.0](https://github.com/pksorensen/pks-cli/compare/v7.37.1...v7.38.0) (2026-12-21)
 
 
