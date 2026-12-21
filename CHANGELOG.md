@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.38.0](https://github.com/pksorensen/pks-cli/compare/v7.37.1...v7.38.0) (2026-12-21)
+
+
+### Features
+
+* **codex:** connect fetches the key and `pks codex open` starts Codex with it ([ea3ad20](https://github.com/pksorensen/pks-cli/commit/ea3ad20e4e42838f0bb10292363e7cc7c57f6f04))
+
+
+### Bug Fixes
+
+* **login:** browser sign-in on localhost works on Linux and macOS with IPv6 ([c74ed72](https://github.com/pksorensen/pks-cli/commit/c74ed7223fef3b148add3e606eaead29e1c6278b))
+* **runner:** two runs swapping runners no longer kills both containers ([f0ab255](https://github.com/pksorensen/pks-cli/commit/f0ab2556b4f0f1ce29d0721edd34d6e52342f65b))
+
 ## [7.37.1](https://github.com/pksorensen/pks-cli/compare/v7.37.0...v7.37.1) (2026-12-20)
 
 
