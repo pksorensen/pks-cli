@@ -35,7 +35,11 @@ public class RunnerDaemonClaimTests
     {
         var registration = new RunnerRegistration
         {
-            Id = "reg", Owner = "o", Repository = "r", Labels = "devcontainer-runner", Enabled = true
+            Id = "reg",
+            Owner = "o",
+            Repository = "r",
+            Labels = "devcontainer-runner",
+            Enabled = true
         };
         var config = new Mock<IRunnerConfigurationService>();
         config.Setup(c => c.LoadAsync()).ReturnsAsync(new RunnerConfiguration
@@ -47,7 +51,9 @@ public class RunnerDaemonClaimTests
         var auth = new Mock<IGitHubAuthenticationService>();
         auth.Setup(a => a.GetStoredTokenAsync(null)).ReturnsAsync(new GitHubStoredToken
         {
-            AccessToken = SecretValue.From("ghp_test"), IsValid = true, Scopes = new[] { "repo" }
+            AccessToken = SecretValue.From("ghp_test"),
+            IsValid = true,
+            Scopes = new[] { "repo" }
         });
         var pool = new Mock<INamedContainerPool>();
         pool.Setup(p => p.GetAll()).Returns(new List<NamedContainerEntry>().AsReadOnly());

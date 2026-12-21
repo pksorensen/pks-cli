@@ -44,31 +44,31 @@ public class AgenticsRunnerStartupSweepTests
         PKS.Commands.Runner.RunnerPrompting.InputRedirected = () => false;
         try
         {
-        var foundry = new Mock<IAzureFoundryAuthService>();
-        var command = new AgenticsRunnerRunCommand(
-            new Mock<IAgenticsRunnerConfigurationService>().Object,
-            new Mock<IDevcontainerSpawnerService>().Object,
-            new Mock<IHttpClientFactory>().Object,
-            new Mock<IGitHubAuthenticationService>().Object,
-            foundry.Object,
-            new AzureFoundryAuthConfig(),
-            new AgentChatProviderFactory(new Mock<IConfigurationService>().Object, new HttpClient(), FakeSecretResolver.Empty, foundry.Object),
-            console,
-            new Mock<IRunnerExecutionCapabilityProbe>().Object,
-            reaper: reaper.Object);
+            var foundry = new Mock<IAzureFoundryAuthService>();
+            var command = new AgenticsRunnerRunCommand(
+                new Mock<IAgenticsRunnerConfigurationService>().Object,
+                new Mock<IDevcontainerSpawnerService>().Object,
+                new Mock<IHttpClientFactory>().Object,
+                new Mock<IGitHubAuthenticationService>().Object,
+                foundry.Object,
+                new AzureFoundryAuthConfig(),
+                new AgentChatProviderFactory(new Mock<IConfigurationService>().Object, new HttpClient(), FakeSecretResolver.Empty, foundry.Object),
+                console,
+                new Mock<IRunnerExecutionCapabilityProbe>().Object,
+                reaper: reaper.Object);
 
-        var settings = new AgenticsRunnerRunCommand.Settings { Project = "o/p", NoPrompt = true, InProcess = false };
+            var settings = new AgenticsRunnerRunCommand.Settings { Project = "o/p", NoPrompt = true, InProcess = false };
 
-        // Only the startup sweep is under test; what the runner does after it does not matter here.
-        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
-        var run = Task.Run(async () => { try { await command.ExecuteAsync(null!, settings); } catch { } });
-        while (!cts.IsCancellationRequested &&
-               reaper.Invocations.All(i => i.Method.Name != nameof(IRunnerReaper.ReapAsync)) &&
-               !console.Output.Contains("Clean up") && !run.IsCompleted)
-            await Task.Delay(50);
+            // Only the startup sweep is under test; what the runner does after it does not matter here.
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var run = Task.Run(async () => { try { await command.ExecuteAsync(null!, settings); } catch { } });
+            while (!cts.IsCancellationRequested &&
+                   reaper.Invocations.All(i => i.Method.Name != nameof(IRunnerReaper.ReapAsync)) &&
+                   !console.Output.Contains("Clean up") && !run.IsCompleted)
+                await Task.Delay(50);
 
-        console.Output.Should().NotContain("Clean up", "nobody is there to answer");
-        reaper.Verify(r => r.ReapAsync(It.IsAny<ReapPlan>(), It.IsAny<CancellationToken>()), Times.Once);
+            console.Output.Should().NotContain("Clean up", "nobody is there to answer");
+            reaper.Verify(r => r.ReapAsync(It.IsAny<ReapPlan>(), It.IsAny<CancellationToken>()), Times.Once);
         }
         finally
         {

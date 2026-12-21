@@ -20,12 +20,18 @@ public class RunnerDaemonReloadTests
 {
     private static RunnerRegistration Reg(string repo, bool enabled = true) => new()
     {
-        Id = repo, Owner = "o", Repository = repo, Labels = "devcontainer-runner", Enabled = enabled
+        Id = repo,
+        Owner = "o",
+        Repository = repo,
+        Labels = "devcontainer-runner",
+        Enabled = enabled
     };
 
     private static RunnerConfiguration Config(params RunnerRegistration[] regs) => new()
     {
-        Registrations = regs.ToList(), PollingIntervalSeconds = 1, MaxConcurrentJobs = 2
+        Registrations = regs.ToList(),
+        PollingIntervalSeconds = 1,
+        MaxConcurrentJobs = 2
     };
 
     [Fact]
@@ -38,7 +44,9 @@ public class RunnerDaemonReloadTests
         var auth = new Mock<IGitHubAuthenticationService>();
         auth.Setup(a => a.GetStoredTokenAsync(null)).ReturnsAsync(new GitHubStoredToken
         {
-            AccessToken = SecretValue.From("ghp_test"), IsValid = true, Scopes = new[] { "repo" }
+            AccessToken = SecretValue.From("ghp_test"),
+            IsValid = true,
+            Scopes = new[] { "repo" }
         });
         var pool = new Mock<INamedContainerPool>();
         pool.Setup(p => p.GetAll()).Returns(new List<NamedContainerEntry>().AsReadOnly());
@@ -103,7 +111,9 @@ public class RunnerDaemonReloadTests
         var auth = new Mock<IGitHubAuthenticationService>();
         auth.Setup(a => a.GetStoredTokenAsync(null)).ReturnsAsync(new GitHubStoredToken
         {
-            AccessToken = SecretValue.From("ghp_test"), IsValid = true, Scopes = new[] { "repo" }
+            AccessToken = SecretValue.From("ghp_test"),
+            IsValid = true,
+            Scopes = new[] { "repo" }
         });
         var pool = new Mock<INamedContainerPool>();
         pool.Setup(p => p.GetAll()).Returns(new List<NamedContainerEntry>().AsReadOnly());

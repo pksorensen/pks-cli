@@ -148,7 +148,8 @@ public static class RunnerPeriodicSweep
         catch (Exception ex)
         {
             report($"Periodic cleanup failed (continuing): {ex.Message}");
-        }    }
+        }
+    }
 
     /// <summary>
     /// Claims this interval's pass for the calling process by touching <paramref name="stampPath"/>,
