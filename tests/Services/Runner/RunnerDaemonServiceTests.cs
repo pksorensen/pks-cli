@@ -1170,6 +1170,76 @@ public class RunnerDaemonServiceTests : IDisposable
             "the stranded job must get its own runner instead of waiting for the first one to finish");
     }
 
+    [Fact]
+    public async Task RunAsync_WhenTwoRunsSwapRunners_LeavesBothContainersRunning()
+    {
+        // 2026-12-21: one push started heypoul's 'build' and 'Release' workflows. GitHub gave each
+        // of our two runners the other run's job, and the daemon killed both mid-build.
+        var cts = new CancellationTokenSource();
+        var labels = new List<string> { "devcontainer-runner" };
+        var runs = new[] { 501L, 502L }
+            .Select(id => new QueuedWorkflowRun { Id = id, Name = $"run-{id}", Status = "queued", HeadBranch = "main" })
+            .ToList();
+        var jobs = new Dictionary<long, WorkflowJob>
+        {
+            [501] = new() { Id = 9501, RunId = 501, Name = "build", Status = "queued", Labels = labels },
+            [502] = new() { Id = 9502, RunId = 502, Name = "build-publish", Status = "queued", Labels = labels }
+        };
+
+        var names = new List<string>();
+        var killed = 0;
+        var pollsAfterSwap = 0;
+
+        _mockActionsService
+            .Setup(a => a.GetQueuedRunsAsync("testowner", "testrepo", It.IsAny<CancellationToken>()))
+            .Returns(() =>
+            {
+                if (names.Count >= 2 && ++pollsAfterSwap >= 4) cts.Cancel();
+                return Task.FromResult(runs);
+            });
+        _mockActionsService
+            .Setup(a => a.GetJobsForRunAsync("testowner", "testrepo", It.IsAny<long>(), It.IsAny<CancellationToken>()))
+            .Returns((string _, string _, long id, CancellationToken _) =>
+                Task.FromResult(new List<WorkflowJob> { jobs[id] }));
+        _mockActionsService
+            .Setup(a => a.GenerateJitConfigAsync(
+                "testowner", "testrepo", It.IsAny<string>(), It.IsAny<string[]>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new GitHubJitRunnerConfig { RunnerId = 1, EncodedJitConfig = "jit-config" })
+            .Callback((string _, string _, string name, string[] _, CancellationToken _) =>
+            {
+                names.Add(name);
+                if (names.Count != 2) return;
+
+                foreach (var job in jobs.Values)
+                {
+                    job.Status = "in_progress";
+                    job.RunnerName = names.Single(n => !n.Contains(job.Id.ToString()));
+                }
+            });
+        _mockContainerService
+            .Setup(c => c.ExecuteJobAsync(
+                It.IsAny<RunnerRegistration>(), It.IsAny<long>(), It.IsAny<string?>(),
+                It.IsAny<string>(), It.IsAny<string>(),
+                It.IsAny<Action<string>?>(),
+                It.IsAny<CancellationToken>(),
+                It.IsAny<string?>(), It.IsAny<string?>(), It.IsAny<string?>()))
+            .Returns(async (RunnerRegistration _, long runId, string? _, string _, string _,
+                            Action<string>? _, CancellationToken ct, string? _, string? _, string? _) =>
+            {
+                try { await Task.Delay(TimeSpan.FromSeconds(30), ct); }
+                catch (OperationCanceledException)
+                {
+                    if (!cts.IsCancellationRequested) Interlocked.Increment(ref killed);
+                }
+                return new RunnerJobState { RunId = runId, Status = RunnerJobStatus.Completed };
+            });
+
+        await _service.RunAsync(cts.Token);
+
+        names.Should().HaveCount(2, "both runners are working, so neither job needs a new one");
+        killed.Should().Be(0, "a container running a job from another run is not stranded");
+    }
+
     #endregion
 
     #region Dispatch ceiling
@@ -1519,6 +1589,25 @@ public class RunnerDaemonServiceTests : IDisposable
         RunnerDaemonService.ClassifyStrandedDispatch(
                 state, jobs, DateTime.UtcNow, RunnerDaemonService.ClaimDeadline)
             .Should().Contain("another runner claimed it");
+    }
+
+    [Theory]
+    [InlineData("in_progress")]
+    [InlineData("completed")]
+    public void ClassifyStrandedDispatch_WhenOurOtherRunnerTookIt_WaitsForTheDeadline(string status)
+    {
+        var jobs = new List<WorkflowJob>
+        {
+            new() { Id = 42, Status = status, RunnerName = RunnerDaemonService.RunnerNamePrefix + "77-20260829120001" }
+        };
+        var now = DateTime.UtcNow;
+
+        RunnerDaemonService.ClassifyStrandedDispatch(
+                TrackedDispatch(now, claimWaitStartedAt: now.AddMinutes(-1)), jobs, now, RunnerDaemonService.ClaimDeadline)
+            .Should().BeNull("half a swap is not evidence that our runner is idle");
+        RunnerDaemonService.ClassifyStrandedDispatch(
+                TrackedDispatch(now, claimWaitStartedAt: now.AddHours(-1)), jobs, now, RunnerDaemonService.ClaimDeadline)
+            .Should().NotBeNull("a runner that never gets a job must still give its slot back");
     }
 
     [Fact]

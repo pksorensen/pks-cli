@@ -652,6 +652,11 @@ public class RunnerDaemonService : IRunnerDaemonService
                 tracked.WorkflowJobId = job.Id;
                 tracked.WorkflowJobName = job.Name;
 
+                // The swap can cross runs: two workflows started by the same push ask for the same
+                // labels. Follow the job to its run, or every later lookup asks the wrong one.
+                if (job.RunId != 0)
+                    tracked.RunId = job.RunId;
+
                 // The job we thought this runner would take never got one — let it be dispatched again.
                 if (strandedJobId.HasValue)
                 {
@@ -724,27 +729,32 @@ public class RunnerDaemonService : IRunnerDaemonService
         if (tracked.Count == 0)
             return;
 
-        foreach (var group in tracked.GroupBy(j =>
-            (j.Registration.Owner, j.Registration.Repository, j.RunId)))
+        // GitHub may give a runner a job from another run in the same repository, so one run's job
+        // list cannot say whether a runner is idle. Fetch every tracked run first, settle the swaps
+        // across all of them, and only then judge. On 2026-12-21 the two workflows of one heypoul
+        // push swapped runners; judged run by run, both containers were killed mid-job.
+        foreach (var repo in tracked.GroupBy(j => (j.Registration.Owner, j.Registration.Repository)))
         {
-            if (cancellationToken.IsCancellationRequested || _shutdownRequested)
-                return;
-
-            List<WorkflowJob> jobs;
-            try
+            var jobsByRun = new Dictionary<long, List<WorkflowJob>>();
+            foreach (var runId in repo.Select(j => j.RunId).Distinct().ToList())
             {
-                jobs = await _actionsService.GetJobsForRunAsync(
-                    group.Key.Owner, group.Key.Repository, group.Key.RunId, cancellationToken);
-            }
-            catch (Exception ex)
-            {
-                // An API hiccup must never read as "the job is gone" — leave the dispatch standing.
-                _logger.LogDebug(ex,
-                    "Could not reconcile active jobs for run {RunId}", group.Key.RunId);
-                continue;
+                if (cancellationToken.IsCancellationRequested || _shutdownRequested)
+                    return;
+
+                try
+                {
+                    jobsByRun[runId] = await _actionsService.GetJobsForRunAsync(
+                        repo.Key.Owner, repo.Key.Repository, runId, cancellationToken);
+                }
+                catch (Exception ex)
+                {
+                    // An API hiccup must never read as "the job is gone" — leave the dispatch standing.
+                    _logger.LogDebug(ex, "Could not reconcile active jobs for run {RunId}", runId);
+                }
             }
 
-            var repoKey = $"{group.Key.Owner}/{group.Key.Repository}";
+            var repoKey = $"{repo.Key.Owner}/{repo.Key.Repository}";
+            var repoJobs = jobsByRun.Values.SelectMany(j => j).ToList();
 
             // Both retargets have to happen here, not only in the poller. GetQueuedRunsAsync asks
             // GitHub for runs with status=queued, and a run leaves that list the moment its first
@@ -752,12 +762,12 @@ public class RunnerDaemonService : IRunnerDaemonService
             // never sees the run again and the swap detection it calls could not fire for the case
             // it was written for. This pass is driven by our own tracked dispatches instead, so it
             // still sees the run.
-            ReconcileRunnerAssignments(repoKey, jobs);
-            RetargetIdleDispatches(repoKey, group.ToList(), jobs);
+            ReconcileRunnerAssignments(repoKey, repoJobs);
+            RetargetIdleDispatches(repoKey, repo.ToList(), repoJobs);
 
-            foreach (var state in group)
+            foreach (var state in repo)
             {
-                var reason = ClassifyStrandedDispatch(state, jobs, DateTime.UtcNow, ClaimDeadline);
+                var reason = ClassifyStrandedDispatch(state, repoJobs, DateTime.UtcNow, ClaimDeadline);
                 if (reason != null)
                     CancelDispatch(state, reason);
             }
@@ -801,6 +811,8 @@ public class RunnerDaemonService : IRunnerDaemonService
                 var stranded = state.WorkflowJobName;
                 state.WorkflowJobId = candidate.Id;
                 state.WorkflowJobName = candidate.Name;
+                if (candidate.RunId != 0)
+                    state.RunId = candidate.RunId;
                 _dispatchedJobIds.Add(candidate.Id);
 
                 // The dispatch is alive and about to serve this job, so it must not carry a strike
@@ -878,7 +890,7 @@ public class RunnerDaemonService : IRunnerDaemonService
         RunnerJobState state, List<WorkflowJob> jobs, DateTime utcNow, TimeSpan claimDeadline)
     {
         // A JIT runner is not bound to the job it was minted for, so before reading anything into
-        // that job's state, check whether our runner is off running a sibling in the same run. If it
+        // that job's state, check whether our runner is off running another job. If it
         // is, the container is doing real work and must not be touched however long it takes — this
         // is what keeps every branch below from being able to kill a live job.
         if (!string.IsNullOrEmpty(state.RunnerName) && jobs.Any(j =>
@@ -889,18 +901,21 @@ public class RunnerDaemonService : IRunnerDaemonService
         if (job == null)
             return null;
 
-        if (string.Equals(job.Status, "completed", StringComparison.OrdinalIgnoreCase))
-            return $"GitHub already finished it ({job.Conclusion ?? "completed"})";
-
-        if (string.Equals(job.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
+        // One of our own runners taking the job is how a swap looks before GitHub has told us the
+        // other half: this runner may be working on a job in a run we could not read just now. Only
+        // the clock below may end it then. A stranger's runner means nothing is coming for us.
+        if (!IsOurRunnerName(job.RunnerName))
         {
-            // Claimed by something that is not one of our runners for this run.
-            return string.IsNullOrEmpty(job.RunnerName)
-                ? null
-                : $"another runner claimed it ({job.RunnerName})";
+            if (string.Equals(job.Status, "completed", StringComparison.OrdinalIgnoreCase))
+                return $"GitHub already finished it ({job.Conclusion ?? "completed"})";
+
+            if (string.Equals(job.Status, "in_progress", StringComparison.OrdinalIgnoreCase))
+                return string.IsNullOrEmpty(job.RunnerName)
+                    ? null
+                    : $"another runner claimed it ({job.RunnerName})";
         }
 
-        // Still queued, and the check above has ruled out our runner working anywhere in this run.
+        // Not taken by a stranger, and the check above has ruled out our runner working in any run we know.
         // This is the only state in which a clock is allowed to end a dispatch — and only once our
         // runner is actually online and idle. While the dispatch is still queuing for the container
         // pool or building, there is nothing that could have claimed the job yet, so there is no
@@ -1242,7 +1257,7 @@ public class RunnerDaemonService : IRunnerDaemonService
             // The container exiting cleanly only means the runner process shut down — the job itself
             // may still have failed on GitHub. Ask GitHub for the conclusion before counting it.
             var (finalStatus, conclusionNote) = await ResolveFinalStatusAsync(
-                dispatchInfo.Registration, run.Id, jobState, result.Status, cancellationToken);
+                dispatchInfo.Registration, jobState.RunId, jobState, result.Status, cancellationToken);
 
             jobState.Status = finalStatus;
 
