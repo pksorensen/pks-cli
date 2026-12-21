@@ -207,11 +207,18 @@ public sealed class LoopbackAuthCodeLogin(HttpClient http) : ILoopbackAuthCodeLo
     /// the authorization server, the browser and the CLI all behaving correctly — which is a
     /// miserable thing to debug.
     /// </para>
+    ///
+    /// <para>
+    /// The literal <c>[::1]</c> is for Windows only. .NET's own listener on Linux and macOS refuses it
+    /// ("Invalid port in prefix"), with or without IPv6, and one refused prefix stops them all. There
+    /// the name <c>localhost</c> binds the first address it resolves to, which is the one the browser
+    /// tries first, and <c>127.0.0.1</c> is the one it falls back to.
+    /// </para>
     /// </summary>
     private static IEnumerable<string> ListenPrefixes(string host, int port)
     {
         if (host.Equals("localhost", StringComparison.OrdinalIgnoreCase))
-            return HasIpv6Loopback()
+            return OperatingSystem.IsWindows() && HasIpv6Loopback()
                 ? [$"http://localhost:{port}/", $"http://127.0.0.1:{port}/", $"http://[::1]:{port}/"]
                 : [$"http://localhost:{port}/", $"http://127.0.0.1:{port}/"];
 
