@@ -81,6 +81,13 @@ public sealed record LoopbackLoginRequest(
     public string? ExpectedIssuer { get; init; }
 
     /// <summary>
+    /// Also send <see cref="Scope"/> when the code is exchanged. Entra reads the audience from the scope
+    /// and its v2 token endpoint takes it there; OAuth itself has no such parameter in that request, so it
+    /// is only sent for a caller that knows it is talking to Entra.
+    /// </summary>
+    public bool SendScopeWithCode { get; init; }
+
+    /// <summary>
     /// True for <c>http</c> on a loopback host with an explicit port, which is all this flow can
     /// listen on.
     /// </summary>

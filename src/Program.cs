@@ -317,6 +317,11 @@ services.AddHttpClient<PKS.Infrastructure.Services.Agent.Setup.IAgentSetupClient
         })
     .ConfigurePrimaryHttpMessageHandler(PKS.Infrastructure.Services.Agent.Setup.AgentSetupClient.CreateHandler);
 services.AddSingleton(_ => new PKS.Infrastructure.Services.Agent.Setup.PlatformLoginStore());
+// `pks aipp <platform>`: a local AI endpoint without keys. The requests to Home carry the person's
+// token too, so this handler follows no redirects either.
+services.AddHttpClient<PKS.Infrastructure.Services.Aipp.HomeUpstreamFactory>(c => c.Timeout = TimeSpan.FromSeconds(60))
+    .ConfigurePrimaryHttpMessageHandler(PKS.Infrastructure.Services.Agent.Setup.AgentSetupClient.CreateHandler);
+services.AddTransient<PKS.Infrastructure.Services.Aipp.IAippConnector, PKS.Infrastructure.Services.Aipp.AippConnector>();
 services.AddSingleton<PKS.Infrastructure.Services.Agent.Codex.ICodexLauncher, PKS.Infrastructure.Services.Agent.Codex.CodexLauncher>();
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IBrainDaemonService, PKS.Infrastructure.Services.Brain.BrainDaemonService>();
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IBrainSkillReader, PKS.Infrastructure.Services.Brain.BrainSkillReader>();
@@ -1541,6 +1546,11 @@ app.Configure(config =>
         .WithExample(["opencode"])
         .WithExample(["opencode", "--model", "glm-5.2"])
         .WithExample(["opencode", "--model", "kimi-k3"]);
+
+    config.AddCommand<PKS.Commands.Aipp.AippCommand>("aipp")
+        .WithDescription("Run a local AI endpoint without keys, backed by your own access to a platform")
+        .WithExample(["aipp", "home.contextand.com"])
+        .WithExample(["aipp", "home.contextand.com", "--app", "app.html"]);
 
     // ai-platform/1 client: sign in to an AI platform, create projects, get developer keys and
     // point Codex at the platform. One shared token cache with the Aspire hosting package.

@@ -134,6 +134,7 @@ The credential backbone the rest of the tool draws on.
 |---|---|
 | [pks azure](/tools/pks/azure) | Sign in to Azure, pick a subscription, and review Cost Management spend and credit balance. |
 | [pks foundry](/tools/pks/foundry) | Authenticate to Azure AI Foundry, select deployments, mint tokens, and run the local token proxy. |
+| [pks aipp](/tools/pks/aipp) | Run a local AI endpoint without keys, backed by your own access to a platform, and serve an HTML app that uses it. |
 | [pks google](/tools/pks/google) | Register and validate a Google AI Studio API key for image generation. |
 | [pks moonshot](/tools/pks/moonshot) | Register and validate a Moonshot API key for running Kimi K3 through `pks opencode`. |
 | [pks ms-graph](/tools/pks/ms-graph) | Authenticate to Microsoft Graph through the device-code flow for mailbox access. |

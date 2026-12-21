@@ -131,6 +131,7 @@ Den credential-rygrad, resten af værktøjet trækker på.
 |---|---|
 | [pks azure](/tools/pks/azure) | Log ind på Azure, vælg et abonnement, og gennemse forbrug og kreditsaldo i Cost Management. |
 | [pks foundry](/tools/pks/foundry) | Autentificér mod Azure AI Foundry, vælg deployments, udsted tokens, og kør den lokale token-proxy. |
+| [pks aipp](/tools/pks/aipp) | Kør et lokalt AI-endpoint uden nøgler med din egen adgang til en platform bag, og vis en HTML-app der bruger det. |
 | [pks google](/tools/pks/google) | Registrér og validér en Google AI Studio-API-nøgle til billedgenerering. |
 | [pks ms-graph](/tools/pks/ms-graph) | Autentificér mod Microsoft Graph via device-code-flowet for adgang til postkasser. |
 | [pks authenticator](/tools/pks/authenticator) | Tilmeld og inspicér den lokale tidsbaserede engangskode som anden faktor. |

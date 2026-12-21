@@ -107,6 +107,7 @@ public sealed class LoopbackAuthCodeLogin(HttpClient http) : ILoopbackAuthCodeLo
             new("code_verifier", verifier),
         };
         if (!string.IsNullOrEmpty(request.Resource)) fields.Add(new("resource", request.Resource));
+        if (request.SendScopeWithCode && !string.IsNullOrEmpty(request.Scope)) fields.Add(new("scope", request.Scope));
 
         try
         {
