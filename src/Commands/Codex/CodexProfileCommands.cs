@@ -1,5 +1,7 @@
 using System.ComponentModel;
 using PKS.Infrastructure.Services.Agent.Codex;
+using PKS.Infrastructure.Services.Agent.Setup;
+using PKS.Infrastructure.Services.Ai;
 using Spectre.Console;
 using Spectre.Console.Cli;
 
@@ -57,6 +59,10 @@ public sealed class CodexProfilesCommand(IAnsiConsole console) : Command<CodexPr
 
         console.Write(table);
         console.MarkupLine("[dim]Use one for a single run:[/] [bold]codex -p <profile>[/]");
+
+        var withKey = rows.Where(r => CodexProfileWriter.NeedsCredential(r.Profile)).Select(r => r.Profile.Namespace).ToList();
+        if (withKey.Count > 0)
+            console.MarkupLine($"[dim]These need a key and are started with[/] [bold]pks codex open <profile>[/]: {Markup.Escape(string.Join(", ", withKey))}");
 
         // "Active" has a consequence a reader cannot see from their config, so it is said here:
         // Codex merges the base config into EVERY -p invocation.
@@ -120,20 +126,49 @@ public sealed class CodexUseCommand(IAnsiConsole console) : Command<CodexUseComm
 /// <c>pks codex remove &lt;profile&gt;</c> — take a profile off this machine. No network.
 /// </summary>
 [Description("Remove a connected Codex profile from this machine")]
-public sealed class CodexRemoveCommand(IAnsiConsole console) : Command<CodexRemoveCommand.Settings>
+public sealed class CodexRemoveCommand(PlatformLoginStore logins, IAnsiConsole console) : Command<CodexRemoveCommand.Settings>
 {
     public sealed class Settings : CodexBranchSettings
     {
         [CommandArgument(0, "<profile>")]
         [Description("The profile namespace, as `pks codex profiles` shows it")]
         public string Profile { get; set; } = string.Empty;
+
+        [CommandOption("--from <ORIGIN>")]
+        [Description("The platform it is from, when two of them have a profile with this name")]
+        public string? From { get; set; }
     }
 
     public override int Execute(CommandContext context, Settings settings)
     {
         var ledger = CodexProfileLedger.Load();
 
-        if (!CodexProfileWriter.Remove(settings.Profile, ledger))
+        var named = ledger.AllNamed(settings.Profile);
+        if (settings.From is { Length: > 0 } from)
+        {
+            var wanted = AiPlatformUrl.Canonicalize(from.Contains("://", StringComparison.Ordinal) ? from : "https://" + from);
+            named = named.Where(r => r.Origin == wanted || r.Source.Url == wanted).ToList();
+        }
+
+        if (named.Count > 1)
+        {
+            var origins = named.Select(r => r.Origin).ToList();
+            if (!console.Profile.Capabilities.Interactive)
+            {
+                console.MarkupLine($"[red]'{Markup.Escape(settings.Profile)}' is a profile from {Markup.Escape(string.Join(" and ", origins))}.[/]");
+                console.MarkupLine("[dim]Say which with [bold]--from <origin>[/].[/]");
+
+                return 1;
+            }
+
+            var chosen = console.Prompt(new SelectionPrompt<string> { Title = "From which platform?" }.AddChoices(origins));
+            named = named.Where(r => r.Origin == chosen).ToList();
+        }
+
+        // The key in the ledger, which is what the platform calls it.
+        var (origin, source, profile) = named.FirstOrDefault();
+        var id = source?.Profiles.FirstOrDefault(p => ReferenceEquals(p.Value, profile)).Key;
+        if (id is null || !CodexProfileWriter.Remove(origin, id, ledger))
         {
             console.MarkupLine($"[red]No connected profile called '{Markup.Escape(settings.Profile)}'.[/]");
             console.MarkupLine("[dim]`pks codex profiles` lists them.[/]");
@@ -144,9 +179,13 @@ public sealed class CodexRemoveCommand(IAnsiConsole console) : Command<CodexRemo
         ledger.Save();
         console.MarkupLine($"[green]Removed {Markup.Escape(settings.Profile)}.[/]");
 
-        // The variable may have other writers, and a credential is cheap to re-mint but
-        // impossible to recover, so it is named rather than deleted.
-        console.MarkupLine("[dim]Any environment variable it used was left in place.[/]");
+        // The key and, with the platform's last profile, the sign-in as well: nothing on this
+        // machine uses them any more.
+        logins.DeleteCredential(origin, id);
+        if (!ledger.Sources.ContainsKey(origin)) logins.Forget(origin);
+
+        if (profile.NeedsCredential == true)
+            console.MarkupLine("[dim]Its key is deleted here. On the platform it works until it expires or is revoked there.[/]");
 
         return 0;
     }

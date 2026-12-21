@@ -12,6 +12,7 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// they all pass <c>--use</c> or hit the refresh path.
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public sealed class CodexProfilePickerTests
 {
@@ -28,7 +29,7 @@ public sealed class CodexProfilePickerTests
     };
 
     private static CodexConnectCommand Command(TestConsole console) =>
-        new(client: null!, console);
+        new(client: null!, logins: null!, console);
 
     [Fact]
     public void WithOneProfile_DoesNotPrompt()
@@ -53,6 +54,18 @@ public sealed class CodexProfilePickerTests
 
         picked!.Id.Should().Be("beta", "the document's `default`, not simply the first");
         console.Output.Should().Contain("--use");
+    }
+
+    [Fact]
+    public void NonInteractive_WithoutADefault_StopsAndListsThem_RatherThanTakingTheFirst()
+    {
+        // The first in the list is nobody's choice, and it can be another customer's project.
+        var console = new TestConsole();
+        var list = TwoGroups();
+        list.Default = null;
+
+        Command(console).ChooseProfile(list, null).Should().BeNull();
+        console.Output.Should().Contain("--use").And.Contain("alpha").And.Contain("gamma");
     }
 
     [Fact]

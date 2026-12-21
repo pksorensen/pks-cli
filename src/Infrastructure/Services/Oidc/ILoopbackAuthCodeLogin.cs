@@ -39,7 +39,7 @@ public interface ILoopbackAuthCodeLogin
 ///
 /// Keycloak compares the whole `redirect_uri` byte-for-byte against the CIMD
 /// document, and ours says `127.0.0.1`. Entra matches the port loosely but the
-/// **host exactly**, and Context& Home registered `localhost`. `127.0.0.1` and
+/// **host exactly**, and a platform there may have registered `localhost`. `127.0.0.1` and
 /// `localhost` are not the same string to Entra, so a hardcoded host works
 /// against one of the two and fails against the other with an error that blames
 /// the browser.
@@ -63,6 +63,40 @@ public sealed record LoopbackLoginRequest(
     // reference a constant declared in its own body.
     string RedirectHost = "127.0.0.1")
 {
+    /// <summary>
+    /// The redirects as whole strings, tried in order and sent exactly as they are. When set, the
+    /// host, ports and path above are not used. For a caller that got them from somebody else's
+    /// document: taking a URI apart and putting it together again can add or drop a trailing slash,
+    /// and to a server that compares strings that is another URI.
+    /// </summary>
+    public IReadOnlyList<string>? RedirectUris { get; init; }
+
+    /// <summary>
+    /// The issuer this sign-in was started at, exactly as its own metadata spells it. When set, an
+    /// answer whose <c>iss</c> (RFC 9207) is any other string is refused before its code is sent
+    /// anywhere, and so is one without <c>iss</c> from a server that says it sends it. For a caller that got the issuer from
+    /// somebody else's document: the sign-in address there can send the browser on to the genuine page of
+    /// another service, and the code that comes back is that service's.
+    /// </summary>
+    public string? ExpectedIssuer { get; init; }
+
+    /// <summary>
+    /// True for <c>http</c> on a loopback host with an explicit port, which is all this flow can
+    /// listen on.
+    /// </summary>
+    public static bool TryParseLoopback(string uri, out string host, out int port)
+    {
+        (host, port) = ("", 0);
+        var match = System.Text.RegularExpressions.Regex.Match(uri,
+            @"\Ahttp://(127\.0\.0\.1|localhost|\[::1\]):([0-9]{1,5})(/[A-Za-z0-9._~/-]*)?\z",
+            System.Text.RegularExpressions.RegexOptions.CultureInvariant);
+        if (!match.Success) return false;
+
+        (host, port) = (match.Groups[1].Value, int.Parse(match.Groups[2].Value, System.Globalization.CultureInfo.InvariantCulture));
+
+        return port is > 0 and <= 65535;
+    }
+
     /// What agentics.dk publishes in its CIMD document. A receiver that publishes
     /// different ones is not discoverable from here — the document is fetched by
     /// the *authorization server*, not by us — so these are the convention every

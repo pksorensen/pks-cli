@@ -12,6 +12,7 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// Discovery against a server that behaves like a real platform rather than like a mock.
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public sealed class AgentSetupDiscoveryTests
 {
@@ -112,6 +113,39 @@ public sealed class AgentSetupDiscoveryTests
         result.Error.Should().Contain("/api/v1/setup");
     }
 
+    [Theory]
+    [InlineData("http://platform.test")]
+    [InlineData("http://localhost.platform.test")]
+    public async Task APlatformInCleartext_IsNotAsked(string url)
+    {
+        var client = ClientOver(_ => throw new InvalidOperationException("nothing may be sent"));
+
+        (await client.DiscoverAsync(url)).Error.Should().Contain("https");
+    }
+
+    [Fact]
+    public async Task AHigherVersion_IsReadForWhatIsKnown_WithAWarning()
+    {
+        var client = ClientOver(uri => uri.AbsolutePath == "/.well-known/agent-setup"
+            ? Json("""{"v":2,"platform":{"name":"X"},"tools":["codex"],"profiles":"https://platform.test/p","later":{"a":1}}""")
+            : new HttpResponseMessage(HttpStatusCode.NotFound));
+
+        var result = await client.DiscoverAsync("https://platform.test");
+
+        result.Ok.Should().BeTrue(result.Error);
+        result.Warnings.Should().ContainSingle().Which.Should().Contain("v2");
+    }
+
+    [Fact]
+    public async Task ANetworkFailure_IsToldApartFromAnAnswer()
+    {
+        var down = await ClientOver(_ => throw new HttpRequestException("no route")).DiscoverAsync("https://platform.test");
+        var none = await ClientOver(_ => new HttpResponseMessage(HttpStatusCode.NotFound)).DiscoverAsync("https://platform.test");
+
+        down.Unreachable.Should().BeTrue();
+        none.Unreachable.Should().BeFalse();
+    }
+
     private static HttpResponseMessage Json(string body) => new(HttpStatusCode.OK)
     {
         Content = new StringContent(body, Encoding.UTF8, "application/json"),
@@ -126,7 +160,7 @@ public sealed class AgentSetupDiscoveryTests
         => new(
             new HttpClient(new StubHandler(respond)),
             new OidcDiscovery(new HttpClient(new StubHandler(respond))),
-            new StubCredentials(),
+            new PlatformLoginStore(Path.Combine(Path.GetTempPath(), "pks-asp-never-written")),
             new StubLoopback());
 
     private sealed class StubHandler(Func<Uri, HttpResponseMessage> respond) : HttpMessageHandler
@@ -140,18 +174,5 @@ public sealed class AgentSetupDiscoveryTests
     {
         public Task<OidcLoginResult> LoginAsync(LoopbackLoginRequest request, CancellationToken ct = default)
             => Task.FromResult(new OidcLoginResult(null, null, null, 0, "not reached in these tests"));
-    }
-
-    private sealed class StubCredentials : IIssuerCredentialStore
-    {
-        public Task<IssuerCredentials?> LoadAsync(string issuer, CancellationToken ct = default)
-            => Task.FromResult<IssuerCredentials?>(null);
-
-        public Task SaveAsync(IssuerCredentials credentials, CancellationToken ct = default) => Task.CompletedTask;
-
-        public Task<IReadOnlyList<IssuerCredentials>> ListAsync(CancellationToken ct = default)
-            => Task.FromResult<IReadOnlyList<IssuerCredentials>>([]);
-
-        public Task<bool> DeleteAsync(string issuer, CancellationToken ct = default) => Task.FromResult(false);
     }
 }

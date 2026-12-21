@@ -9,6 +9,10 @@ namespace PKS.Infrastructure.Services.Agent.Codex;
 /// leak one profile's servers into every other <c>-p</c>, because Codex merges the base config
 /// into all of them.
 /// </param>
+/// <param name="Origin">The origin the profiles were fetched from. Everything stored is keyed on it.</param>
+/// <param name="Url">What the person typed, when that is another address.</param>
+/// <param name="HasValue">There is a value for the profile's label: the platform hands one out, or the person gave one.</param>
+/// <param name="Model">The model the person named. Used when the profile names none.</param>
 public sealed record CodexApplyRequest(
     string Origin,
     string SourceId,
@@ -16,9 +20,13 @@ public sealed record CodexApplyRequest(
     string? Issuer,
     string? ClientId,
     AspProfile Profile,
-    bool MakeActive);
+    bool MakeActive,
+    string? Url = null,
+    bool HasValue = false,
+    string? Model = null);
 
-public sealed record CodexApplyResult(string Namespace, IReadOnlyList<string> Notes);
+/// <param name="SignInServers">The servers written without a key, which Codex signs in to by itself.</param>
+public sealed record CodexApplyResult(string Namespace, IReadOnlyList<string> Notes, IReadOnlyList<string> SignInServers);
 
 /// <summary>
 /// Writes profiles to disk and keeps <see cref="CodexProfileLedger"/> in step.
@@ -61,49 +69,69 @@ public static class CodexProfileWriter
         if (source.EffectiveId is null && sourceId != request.SourceId)
             notes.Add($"Another platform already uses '{request.SourceId}' here, so this one is '{sourceId}'.");
 
-        var ns = CodexProfileApplier.NamespaceFor(sourceId, profile.Id);
         source.EffectiveId = sourceId;
         source.Id = request.SourceId;
         source.DisplayName = request.SourceDisplayName;
+        source.Url = request.Url == request.Origin ? null : request.Url ?? source.Url;
         source.Issuer = request.Issuer;
         source.ClientId = request.ClientId;
         source.LastConnected = DateTimeOffset.UtcNow;
         ledger.Sources[request.Origin] = source;
 
         var entry = source.Profiles.TryGetValue(profile.Id, out var prior) ? prior : new CodexLedgerProfile();
+        source.Profiles[profile.Id] = entry;
         var previousBaseTables = entry.BaseTables.ToList();
         var previousBaseKeys = entry.BaseKeys.ToList();
 
-        entry.Id = profile.Id;
-        entry.Namespace = ns;
-        entry.DisplayName = profile.DisplayName;
-
-        // ---- the layer file: ours alone, so it is written whole ----
-        var layerToml = CodexProfileApplier.BuildLayerToml(profile, sourceId, out var layerTables);
-        var layerPath = Path.Combine(CodexHome(), CodexProfileApplier.LayerFileName(ns));
-        WriteUtf8NoBom(layerPath, layerToml);
-        entry.LayerFile = CodexProfileApplier.LayerFileName(ns);
-        entry.LayerTables = layerTables;
-        notes.Add($"Wrote {entry.LayerFile}");
-
-        // ---- config.toml: edited, never rebuilt ----
         var configPath = ConfigPath();
         var config = File.Exists(configPath) ? File.ReadAllText(configPath) : string.Empty;
         var originalConfig = config;
 
-        // Two repairs first, both of which cost the reader every profile if left in place.
+        var wasActive = IsActive(entry, ledger);
+        var ns = ResolveNamespace(request, sourceId, entry, ledger, config);
+        if (CodexProfileApplier.IsNamespace(entry.Namespace) && entry.Namespace != ns)
+            notes.Add($"Two platforms here had a profile called {entry.Namespace}. The one from {request.Origin} is now {ns}.");
+        if (entry.LayerFile is not null && entry.LayerFile != CodexProfileApplier.LayerFileName(ns)) DeleteLayer(entry, ledger);
+
+        // ---- the layer file: ours alone, so it is written whole ----
+        //
+        // What is left of config.toml without our own tables is the reader's. A server name found
+        // there is theirs, and is not written again with another address: see DefinesEntry.
+        var theirs = CodexProfileApplier.RemoveOwned(config, ledger.AllProfiles().SelectMany(r => r.Profile.BaseTables));
+        var plan = AspCredentialPlan.For(profile);
+        var filled = plan.Label is not null && (profile.Credential is not null || request.HasValue) ? plan.Label : null;
+        var envVar = CodexProfileApplier.EnvVarFor(request.Origin, profile.Id);
+        var layer = CodexProfileApplier.BuildLayer(profile, ns, filled, envVar, request.Model ?? profile.Model?.Default,
+            name => CodexTomlEditor.DefinesEntry(theirs, "mcp_servers", name));
+        WriteUtf8NoBom(Path.Combine(CodexHome(), CodexProfileApplier.LayerFileName(ns)), layer.Toml);
+
+        entry.Id = profile.Id;
+        entry.Namespace = ns;
+        entry.DisplayName = profile.DisplayName;
+        entry.LayerFile = CodexProfileApplier.LayerFileName(ns);
+        entry.LayerTables = layer.Tables;
+        entry.NeedsCredential = filled is not null;
+        entry.CredentialEnvVar = filled is null ? null : envVar;
+        entry.CredentialOrigins = filled is null
+            ? null
+            : CodexProfileApplier.OtherOriginsGettingTheCredential(profile, request.Origin);
+        entry.ChosenModel = request.Model;
+        entry.RefreshAfter = profile.ExpiresAt;
+        notes.Add($"Wrote {entry.LayerFile}");
+        notes.AddRange(layer.Notes);
+
+        // ---- config.toml: edited, never rebuilt ----
+
+        // A repair first, which costs the reader every profile if left in place.
         config = CodexTomlEditor.RemoveLegacyProfileSelector(config, out var removedSelector);
         if (removedSelector)
             notes.Add("Removed a legacy `profile`/`[profiles.*]` setting — it makes `-p` fail for every profile.");
 
-        config = CodexTomlEditor.RemoveLegacyManagedBlock(config, out var removedBlock);
-        if (removedBlock)
-            notes.Add("Removed the old `pks codex init` managed block; its provider is superseded.");
-
         // Marketplaces live here and nowhere else: `codex plugin` refuses `-p`, so a marketplace
-        // in a layer file would never be read.
-        config = CodexProfileApplier.RemoveOwned(config, previousBaseTables.Where(IsMarketplaceTable));
+        // in a layer file would never be read. A table another profile claims as well stays.
         var baseTables = new List<string>();
+        config = CodexProfileApplier.RemoveOwned(config,
+            previousBaseTables.Where(t => IsMarketplaceTable(t) && !ClaimedByAnother(t, entry, ledger)));
         foreach (var marketplace in profile.Marketplaces ?? [])
         {
             if (string.IsNullOrWhiteSpace(marketplace.Url))
@@ -113,12 +141,22 @@ public static class CodexProfileWriter
             }
 
             var toml = CodexProfileApplier.BuildMarketplaceToml(marketplace, sourceId, out var table);
+            var fromThisPlatform = source.Profiles.Values.Any(p => p.BaseTables.Contains(table));
+            if (!fromThisPlatform && CodexTomlEditor.DefinesEntry(config, "marketplaces", marketplace.Name))
+            {
+                // Somebody else's, whether the reader's own or another platform's. Pointing it
+                // somewhere new would change where their plugins come from.
+                if (SourceOf(config, table) != marketplace.Url)
+                    notes.Add($"Skipped marketplace '{marketplace.Name}': you already have one with that name from another address.");
+                continue;
+            }
+
             config = CodexTomlEditor.RemoveTable(config, table);
             config = CodexTomlEditor.AppendTable(config, toml);
             baseTables.Add(table);
         }
 
-        if ((profile.Marketplaces?.Count ?? 0) > 0)
+        if (baseTables.Count > 0)
             notes.Add($"{baseTables.Count} marketplace(s) in config.toml — `codex plugin` cannot read a profile layer.");
 
         // ---- optional: make it what a bare `codex` gets ----
@@ -127,59 +165,48 @@ public static class CodexProfileWriter
         // second half of this condition, `connect` — which this command promotes as the update
         // path — silently empties config.toml for whoever had chosen a profile, and `--all` does
         // it on every run. The reader's choice is theirs to change, not ours to reset.
-        var makeActive = request.MakeActive
-            || string.Equals(ledger.Active, ns, StringComparison.OrdinalIgnoreCase);
+        //
+        // Not one that needs a key. A bare `codex` never gets that variable, so config.toml would
+        // name one that nothing fills. Earlier versions could leave a profile like that active.
+        var makeActive = (request.MakeActive || wasActive) && filled is null;
+        if (wasActive && !makeActive)
+        {
+            ledger.Active = null;
+            notes.Add($"A bare `codex` no longer uses {ns}, because it has no key for it, and is back on your own config. "
+                      + $"Start the profile with `pks codex open {ns}`.");
+        }
+
+        // What this profile put there before comes out first, active or not: a table or a key that
+        // is no longer published would otherwise stay for good.
+        config = CodexProfileApplier.RemoveOwned(config, previousBaseTables.Where(t => !IsMarketplaceTable(t)));
 
         var baseKeys = new List<string>();
         if (makeActive)
         {
             // Take the previously active profile's tables out first, whoever it was.
-            foreach (var (_, otherSource, otherProfile) in ledger.AllProfiles().ToList())
-            {
-                if (ReferenceEquals(otherProfile, entry)) continue;
-                if (otherProfile.BaseTables.Count == 0 && otherProfile.BaseKeys.Count == 0) continue;
+            foreach (var other in ledger.AllProfiles().Select(r => r.Profile).Where(p => !ReferenceEquals(p, entry)).ToList())
+                config = TakeOutOfBase(config, other);
 
-                config = CodexProfileApplier.RemoveOwned(config, otherProfile.BaseTables.Where(t => !IsMarketplaceTable(t)));
-                otherProfile.BaseTables = otherProfile.BaseTables.Where(IsMarketplaceTable).ToList();
-                otherProfile.BaseKeys = [];
-                _ = otherSource;
-            }
+            // Out first, so that what is still there is the reader's own.
+            if (previousBaseKeys.Contains(CodexProfileApplier.WebSearchKey))
+                config = CodexTomlEditor.RemoveTopLevelKey(config, CodexProfileApplier.WebSearchKey);
 
-            foreach (var table in layerTables)
+            config = PutInBase(config, layer.Toml, layer.Tables, baseTables, baseKeys, notes);
+            if (baseKeys.Contains("model_provider"))
             {
-                config = CodexTomlEditor.RemoveTable(config, table);
-                config = CodexTomlEditor.AppendTable(config, ExtractTable(layerToml, table));
-                baseTables.Add(table);
-            }
-
-            if (!string.IsNullOrEmpty(profile.Model?.Default))
-            {
-                config = CodexTomlEditor.SetTopLevelKey(config, "model", $"\"{profile.Model.Default}\"");
-                baseKeys.Add("model");
-            }
-
-            if (profile.Provider is not null)
-            {
-                config = CodexTomlEditor.SetTopLevelKey(config, "model_provider", $"\"{ns}\"");
-                baseKeys.Add("model_provider");
+                config = CodexTomlEditor.RemoveLegacyManagedBlock(config, out var removedBlock);
+                if (removedBlock)
+                    notes.Add("Removed the old `pks codex init` managed block; its provider is superseded.");
             }
 
             ledger.Active = ns;
-            if (!request.MakeActive) notes.Add($"{ns} is still what a bare `codex` uses.");
-            else notes.Add($"A bare `codex` now uses {ns}.");
+            notes.Add(request.MakeActive ? $"A bare `codex` now uses {ns}." : $"{ns} is still what a bare `codex` uses.");
         }
-        else
-        {
-            // Not active: anything we previously put in config.toml for this profile comes out,
-            // other than its marketplaces, which have to stay there to work at all.
-            config = CodexProfileApplier.RemoveOwned(config, previousBaseTables.Where(t => !IsMarketplaceTable(t)));
-            foreach (var key in previousBaseKeys) config = CodexTomlEditor.RemoveTopLevelKey(config, key);
-            if (string.Equals(ledger.Active, ns, StringComparison.OrdinalIgnoreCase)) ledger.Active = null;
-        }
+
+        foreach (var key in previousBaseKeys.Except(baseKeys)) config = CodexTomlEditor.RemoveTopLevelKey(config, key);
 
         entry.BaseTables = baseTables;
         entry.BaseKeys = baseKeys;
-        source.Profiles[profile.Id] = entry;
 
         if (!string.Equals(config, originalConfig, StringComparison.Ordinal))
         {
@@ -190,7 +217,182 @@ public static class CodexProfileWriter
 
         foreach (var repair in ReadBackAndRepair(configPath)) notes.Add(repair);
 
-        return new CodexApplyResult(ns, notes);
+        return new CodexApplyResult(ns, notes, (profile.McpServers ?? [])
+            .Where(s => s.Auth?.EnvVar is null && layer.Tables.Contains(CodexToml.Path("mcp_servers", s.Name)))
+            .Select(s => s.Name).ToList());
+    }
+
+    /// <summary>Copies a layer's tables and model keys into the base, leaving the reader's own alone.</summary>
+    private static string PutInBase(
+        string config, string layerToml, IEnumerable<string> tables, List<string> baseTables, List<string> baseKeys, List<string> notes)
+    {
+        foreach (var table in tables)
+        {
+            // Everything of ours is out by now, so what has this name is the reader's.
+            if (CodexTomlEditor.DefinesEntry(config, table))
+            {
+                notes.Add($"Left [{table}] in config.toml as it is: you have one of your own.");
+                continue;
+            }
+
+            config = CodexTomlEditor.RemoveTable(config, table);
+            config = CodexTomlEditor.AppendTable(config, ExtractTable(layerToml, table));
+            baseTables.Add(table);
+        }
+
+        // `model` without a provider would change the model of the reader's own login. Layers
+        // written by earlier versions can have one.
+        if (CodexTomlEditor.GetTopLevelKey(layerToml, "model_provider") is not { } provider) return config;
+
+        if (CodexTomlEditor.GetTopLevelKey(layerToml, "model") is { } model)
+        {
+            config = CodexTomlEditor.SetTopLevelKey(config, "model", model);
+            baseKeys.Add("model");
+        }
+
+        config = CodexTomlEditor.SetTopLevelKey(config, "model_provider", provider);
+        baseKeys.Add("model_provider");
+
+        if (CodexTomlEditor.GetTopLevelKey(layerToml, CodexProfileApplier.WebSearchKey) is not { } search) return config;
+
+        if (CodexTomlEditor.GetTopLevelKey(config, CodexProfileApplier.WebSearchKey) is { } theirs)
+        {
+            if (theirs != search)
+                notes.Add($"Left `web_search = {theirs}` in config.toml as it is. If every request is refused because of `web_search`, set it to {search}.");
+
+            return config;
+        }
+
+        config = CodexTomlEditor.SetTopLevelKey(config, CodexProfileApplier.WebSearchKey, search);
+        baseKeys.Add(CodexProfileApplier.WebSearchKey);
+
+        return config;
+    }
+
+    /// <summary>
+    /// Takes a profile's tables and keys out of the base, except marketplaces, which cannot live
+    /// anywhere else.
+    /// </summary>
+    private static string TakeOutOfBase(string config, CodexLedgerProfile profile)
+    {
+        config = CodexProfileApplier.RemoveOwned(config, profile.BaseTables.Where(t => !IsMarketplaceTable(t)));
+        foreach (var key in profile.BaseKeys) config = CodexTomlEditor.RemoveTopLevelKey(config, key);
+        profile.BaseTables = profile.BaseTables.Where(IsMarketplaceTable).ToList();
+        profile.BaseKeys = [];
+
+        return config;
+    }
+
+    private static bool ClaimedByAnother(string table, CodexLedgerProfile mine, CodexProfileLedger ledger) =>
+        ledger.AllProfiles().Any(r => !ReferenceEquals(r.Profile, mine) && r.Profile.BaseTables.Contains(table));
+
+    private static string? SourceOf(string config, string marketplaceTable)
+    {
+        var body = string.Join('\n', ExtractTable(config, marketplaceTable).Split('\n').Skip(1));
+
+        return CodexTomlEditor.GetTopLevelKey(body, "source")?.Trim('"', '\'');
+    }
+
+    private static bool SharesNamespace(CodexLedgerProfile mine, CodexProfileLedger ledger) =>
+        ledger.AllProfiles().Any(r => !ReferenceEquals(r.Profile, mine)
+            && string.Equals(r.Profile.Namespace, mine.Namespace, StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>
+    /// Is this the profile a bare <c>codex</c> gets? The ledger remembers that by name, so of two with
+    /// one name it is the one that has something in <c>config.toml</c>.
+    /// </summary>
+    private static bool IsActive(CodexLedgerProfile profile, CodexProfileLedger ledger) =>
+        ledger.Active is not null
+        && string.Equals(ledger.Active, profile.Namespace, StringComparison.OrdinalIgnoreCase)
+        && (profile.BaseKeys.Count > 0 || profile.BaseTables.Any(t => !IsMarketplaceTable(t)) || !SharesNamespace(profile, ledger));
+
+    /// <summary>Deletes the layer file, unless another profile's entry still names it.</summary>
+    private static void DeleteLayer(CodexLedgerProfile profile, CodexProfileLedger ledger)
+    {
+        if (ledger.AllProfiles().Any(r => !ReferenceEquals(r.Profile, profile)
+                && string.Equals(r.Profile.LayerFile, profile.LayerFile, StringComparison.OrdinalIgnoreCase))) return;
+
+        // A bare file name and nothing else: earlier versions built it from names they had not checked.
+        if (profile.LayerFile is not { Length: > 0 } file || Path.GetFileName(file) != file) return;
+
+        var path = Path.Combine(CodexHome(), file);
+        if (File.Exists(path)) File.Delete(path);
+    }
+
+    /// <summary>
+    /// The name for <c>codex -p</c>, kept once given, unless an earlier version gave another platform's
+    /// profile the same one. <c>&lt;source&gt;-&lt;profile&gt;</c> with what
+    /// Codex does not take replaced, and with a few characters of a hash whenever that could make it
+    /// the same as something else: <c>a.dev</c> and <c>a-dev</c>, two platforms with the same names,
+    /// or a file of the reader's own.
+    /// </summary>
+    private static string ResolveNamespace(
+        CodexApplyRequest request, string sourceId, CodexLedgerProfile entry, CodexProfileLedger ledger, string config)
+    {
+        if (CodexProfileApplier.IsNamespace(entry.Namespace) && !SharesNamespace(entry, ledger)) return entry.Namespace;
+
+        var wanted = CodexProfileApplier.NamespaceFor(sourceId, request.Profile.Id);
+        var reduced = new string(wanted.Select(c => CodexToml.IsBare(c) ? c : '-').ToArray());
+        if (reduced == wanted && !IsTaken(reduced)) return reduced;
+
+        var hash = CodexProfileApplier.Hash(request.Origin, request.Profile.Id).ToLowerInvariant();
+        for (var length = 6; ; length += 2)
+            if ($"{reduced}-{hash[..length]}" is var candidate && (!IsTaken(candidate) || length >= 64))
+                return candidate;
+
+        bool IsTaken(string name)
+        {
+            if (ledger.AllProfiles().Any(r => !ReferenceEquals(r.Profile, entry)
+                    && string.Equals(r.Profile.Namespace, name, StringComparison.OrdinalIgnoreCase))) return true;
+            if (CodexTomlEditor.DefinesEntry(config, "model_providers", name)) return true;
+
+            var path = Path.Combine(CodexHome(), CodexProfileApplier.LayerFileName(name));
+
+            // One with our marker is ours from before a ledger was lost.
+            return File.Exists(path) && !File.ReadAllText(path).StartsWith(CodexProfileApplier.LayerMarker, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The servers of a connected profile that the reader has since given a table of their own.
+    /// Codex mixes the two, so what the reader's table sends would go to the platform's address.
+    /// </summary>
+    public static IReadOnlyList<string> Conflicts(CodexLedgerProfile profile, CodexProfileLedger ledger)
+    {
+        var path = ConfigPath();
+        if (!File.Exists(path)) return [];
+
+        var theirs = CodexProfileApplier.RemoveOwned(
+            File.ReadAllText(path), ledger.AllProfiles().SelectMany(r => r.Profile.BaseTables));
+
+        return profile.LayerTables.Where(t => CodexTomlEditor.DefinesEntry(theirs, t)).ToList();
+    }
+
+    /// <summary>
+    /// Moves what an earlier version stored under the address the person typed to the origin the
+    /// profiles come from. Call it after the profiles have been read, never before.
+    /// </summary>
+    /// <returns>The origin that is no longer used, or null when nothing moved.</returns>
+    public static string? AdoptOrigin(string typedOrigin, string profilesOrigin, CodexProfileLedger ledger)
+    {
+        if (typedOrigin == profilesOrigin || !ledger.Sources.TryGetValue(typedOrigin, out var old)) return null;
+
+        // Its own platform, reached through another address. Not ours to move.
+        if (old.Url is not null && old.Url != typedOrigin) return null;
+
+        if (ledger.Sources.TryGetValue(profilesOrigin, out var current))
+            foreach (var (id, profile) in old.Profiles.ToList())
+            {
+                if (current.Profiles.TryAdd(id, profile)) old.Profiles.Remove(id);
+                else Remove(typedOrigin, id, ledger);
+            }
+        else
+            ledger.Sources[profilesOrigin] = old;
+
+        ledger.Sources[profilesOrigin].Url = typedOrigin;
+        ledger.Sources.Remove(typedOrigin);
+
+        return typedOrigin;
     }
 
     /// <summary>
@@ -248,7 +450,7 @@ public static class CodexProfileWriter
         // which is stable for the same deployment across runs.
         var host = Uri.TryCreate(origin, UriKind.Absolute, out var uri) ? uri.Host : origin;
         var slug = new string(host.ToLowerInvariant()
-            .Select(c => char.IsLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
+            .Select(c => char.IsAsciiLetterOrDigit(c) ? c : '-').ToArray()).Trim('-');
 
         var candidate = $"{claimed}-{slug}";
         if (!taken.Contains(candidate)) return candidate;
@@ -260,60 +462,60 @@ public static class CodexProfileWriter
         }
     }
 
-    /// <summary>Removes every profile of a source that the platform no longer publishes.</summary>
-    public static IEnumerable<string> Prune(string origin, ISet<string> publishedIds, CodexProfileLedger ledger)
+    /// <summary>
+    /// Removes every profile of a source that the platform no longer publishes. Only for a list that
+    /// was read without an error: one that could not be read says nothing about what is in it.
+    /// </summary>
+    public static List<(string Id, string Namespace)> Prune(string origin, ISet<string> publishedIds, CodexProfileLedger ledger)
     {
-        if (!ledger.Sources.TryGetValue(origin, out var source)) yield break;
+        var removed = new List<(string, string)>();
+        if (!ledger.Sources.TryGetValue(origin, out var source)) return removed;
 
         foreach (var id in source.Profiles.Keys.ToList())
         {
             if (publishedIds.Contains(id)) continue;
 
             var ns = source.Profiles[id].Namespace;
-            Remove(ns, ledger);
-            yield return ns;
+            Remove(origin, id, ledger);
+            removed.Add((id, ns));
         }
+
+        return removed;
     }
 
     /// <summary>
-    /// Takes one profile off this machine: its layer file, its tables, its ledger entry.
-    /// Its credential's environment variable is left alone — removing a variable we may not have
-    /// been the only writer of is not ours to do.
+    /// Takes one profile off this machine: its layer file, its tables, its ledger entry. The stored
+    /// key is not in here; whoever calls this deletes it from <see cref="PlatformLoginStore"/>.
     /// </summary>
-    public static bool Remove(string ns, CodexProfileLedger ledger)
+    /// <remarks>
+    /// By platform and id, never by name: earlier versions could give two platforms' profiles one name.
+    /// </remarks>
+    public static bool Remove(string origin, string id, CodexProfileLedger ledger)
     {
-        foreach (var (origin, source, profile) in ledger.AllProfiles().ToList())
+        if (!ledger.Sources.TryGetValue(origin, out var source) || !source.Profiles.TryGetValue(id, out var profile)) return false;
+
+        var configPath = ConfigPath();
+        if (File.Exists(configPath))
         {
-            if (!string.Equals(profile.Namespace, ns, StringComparison.OrdinalIgnoreCase)) continue;
+            var original = File.ReadAllText(configPath);
+            var updated = CodexProfileApplier.RemoveOwned(
+                original, profile.BaseTables.Where(t => !ClaimedByAnother(t, profile, ledger)));
+            foreach (var key in profile.BaseKeys) updated = CodexTomlEditor.RemoveTopLevelKey(updated, key);
 
-            var configPath = ConfigPath();
-            if (File.Exists(configPath))
+            if (!string.Equals(updated, original, StringComparison.Ordinal))
             {
-                var original = File.ReadAllText(configPath);
-                var updated = CodexProfileApplier.RemoveOwned(original, profile.BaseTables);
-                foreach (var key in profile.BaseKeys) updated = CodexTomlEditor.RemoveTopLevelKey(updated, key);
-
-                if (!string.Equals(updated, original, StringComparison.Ordinal))
-                {
-                    BackUp(configPath, original);
-                    WriteUtf8NoBom(configPath, updated);
-                }
+                BackUp(configPath, original);
+                WriteUtf8NoBom(configPath, updated);
             }
-
-            if (profile.LayerFile is { Length: > 0 })
-            {
-                var layerPath = Path.Combine(CodexHome(), profile.LayerFile);
-                if (File.Exists(layerPath)) File.Delete(layerPath);
-            }
-
-            source.Profiles.Remove(profile.Id);
-            if (source.Profiles.Count == 0) ledger.Sources.Remove(origin);
-            if (string.Equals(ledger.Active, ns, StringComparison.OrdinalIgnoreCase)) ledger.Active = null;
-
-            return true;
         }
 
-        return false;
+        DeleteLayer(profile, ledger);
+        if (IsActive(profile, ledger)) ledger.Active = null;
+
+        source.Profiles.Remove(id);
+        if (source.Profiles.Count == 0) ledger.Sources.Remove(origin);
+
+        return true;
     }
 
     /// <summary>
@@ -322,19 +524,20 @@ public static class CodexProfileWriter
     /// </summary>
     public static (bool Ok, string Message) Use(string? ns, CodexProfileLedger ledger)
     {
+        if (ns is not null && ledger.AllNamed(ns) is { Count: > 1 } several)
+            return (false, SharedName(ns, several.Select(r => r.Source.Url ?? r.Origin).ToList()));
+
+        if (ns is not null && ledger.FindByNamespace(ns) is { } wanted && NeedsCredential(wanted))
+            return (false,
+                $"'{ns}' needs a key, and a bare `codex` has none. Start it with `pks codex open {wanted.Namespace}`.");
+
         var configPath = ConfigPath();
         var original = File.Exists(configPath) ? File.ReadAllText(configPath) : string.Empty;
         var config = original;
 
         // Everything any profile put in the base comes out, except marketplaces, which cannot
         // live anywhere else.
-        foreach (var (_, _, profile) in ledger.AllProfiles().ToList())
-        {
-            config = CodexProfileApplier.RemoveOwned(config, profile.BaseTables.Where(t => !IsMarketplaceTable(t)));
-            foreach (var key in profile.BaseKeys) config = CodexTomlEditor.RemoveTopLevelKey(config, key);
-            profile.BaseTables = profile.BaseTables.Where(IsMarketplaceTable).ToList();
-            profile.BaseKeys = [];
-        }
+        foreach (var (_, _, profile) in ledger.AllProfiles().ToList()) config = TakeOutOfBase(config, profile);
 
         if (ns is null)
         {
@@ -358,37 +561,39 @@ public static class CodexProfileWriter
         var layerToml = File.ReadAllText(layerPath);
         var baseTables = target.Profile.BaseTables.Where(IsMarketplaceTable).ToList();
 
-        foreach (var table in target.Profile.LayerTables)
-        {
-            config = CodexTomlEditor.RemoveTable(config, table);
-            config = CodexTomlEditor.AppendTable(config, ExtractTable(layerToml, table));
-            baseTables.Add(table);
-        }
-
         var baseKeys = new List<string>();
-        var model = CodexTomlEditor.GetTopLevelKey(layerToml, "model");
-        if (model is not null)
-        {
-            config = CodexTomlEditor.SetTopLevelKey(config, "model", model);
-            baseKeys.Add("model");
-        }
-
-        var provider = CodexTomlEditor.GetTopLevelKey(layerToml, "model_provider");
-        if (provider is not null)
-        {
-            config = CodexTomlEditor.SetTopLevelKey(config, "model_provider", provider);
-            baseKeys.Add("model_provider");
-        }
+        var notes = new List<string>();
+        config = PutInBase(config, layerToml, target.Profile.LayerTables, baseTables, baseKeys, notes);
 
         target.Profile.BaseTables = baseTables;
         target.Profile.BaseKeys = baseKeys;
-        ledger.Active = ns;
+        ledger.Active = target.Profile.Namespace;
 
         Commit(configPath, original, config);
 
         return (true,
             $"A bare `codex` now uses {ns}. Note its servers also appear under every other `-p`, " +
-            "because Codex merges the base config into all of them — `pks codex use --none` undoes it.");
+            "because Codex merges the base config into all of them — `pks codex use --none` undoes it."
+            + string.Concat(notes.Select(n => " " + n)));
+    }
+
+    /// <summary>What to do when one name stands for the profiles of several platforms.</summary>
+    public static string SharedName(string ns, IReadOnlyList<string> origins) =>
+        $"'{ns}' is the name of a profile from each of {string.Join(" and ", origins)}. "
+        + $"Run `pks codex connect {origins[^1]}` to give that one a name of its own.";
+
+    /// <summary>
+    /// Does this profile only work with a value in its variable? An entry from an earlier version
+    /// does not say, and its file does.
+    /// </summary>
+    public static bool NeedsCredential(CodexLedgerProfile profile)
+    {
+        if (profile.NeedsCredential is { } known) return known;
+
+        var path = Path.Combine(CodexHome(), profile.LayerFile ?? string.Empty);
+
+        return File.Exists(path) && File.ReadAllText(path) is var toml
+            && (toml.Contains("\nenv_key = ", StringComparison.Ordinal) || toml.Contains("\nenv_http_headers = ", StringComparison.Ordinal));
     }
 
     private static void Commit(string path, string original, string updated)
@@ -413,13 +618,10 @@ public static class CodexProfileWriter
         foreach (var line in lines)
         {
             var trimmed = line.Trim();
-            var isHeader = trimmed.Length >= 3 && trimmed[0] == '[' && trimmed[^1] == ']';
 
-            if (isHeader)
+            if (CodexTomlEditor.IsTableHeader(trimmed))
             {
-                var inner = trimmed[1..^1].Trim();
-                var matches = inner.Equals(tableName, StringComparison.Ordinal)
-                    || inner.StartsWith(tableName + ".", StringComparison.Ordinal);
+                var matches = CodexTomlEditor.TableHeaderMatches(trimmed, tableName);
 
                 if (inside && !matches) break;
                 inside = matches;

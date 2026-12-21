@@ -306,11 +306,18 @@ services.AddHttpClient<PKS.Infrastructure.Services.Oidc.IDeviceCodeLogin, PKS.In
 // cannot be logged into with the device grant at all.
 services.AddHttpClient<PKS.Infrastructure.Services.Oidc.ILoopbackAuthCodeLogin, PKS.Infrastructure.Services.Oidc.LoopbackAuthCodeLogin>();
 services.AddSingleton<PKS.Infrastructure.Services.Oidc.IIssuerCredentialStore, PKS.Infrastructure.Services.Oidc.IssuerCredentialStore>();
-// Agent Setup Protocol (ASP): `pks codex connect <platform>`. Discovery and the
-// profile fetch are quick JSON reads; the interactive sign-in it delegates to
-// ILoopbackAuthCodeLogin above, which deliberately has no short timeout.
+// Agent Setup Protocol (ASP): `pks codex connect <platform>`. Its requests carry the
+// person's token, so the handler follows no redirects. The client times each request
+// itself: reading a list is quick, and a platform may take a minute to make a key.
 services.AddHttpClient<PKS.Infrastructure.Services.Agent.Setup.IAgentSetupClient, PKS.Infrastructure.Services.Agent.Setup.AgentSetupClient>(
-    c => c.Timeout = TimeSpan.FromSeconds(30));
+        c =>
+        {
+            c.Timeout = Timeout.InfiniteTimeSpan;
+            c.MaxResponseContentBufferSize = 4 * 1024 * 1024;
+        })
+    .ConfigurePrimaryHttpMessageHandler(PKS.Infrastructure.Services.Agent.Setup.AgentSetupClient.CreateHandler);
+services.AddSingleton(_ => new PKS.Infrastructure.Services.Agent.Setup.PlatformLoginStore());
+services.AddSingleton<PKS.Infrastructure.Services.Agent.Codex.ICodexLauncher, PKS.Infrastructure.Services.Agent.Codex.CodexLauncher>();
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IBrainDaemonService, PKS.Infrastructure.Services.Brain.BrainDaemonService>();
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IBrainSkillReader, PKS.Infrastructure.Services.Brain.BrainSkillReader>();
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IFirehoseReader, PKS.Infrastructure.Services.Brain.FirehoseReader>();
@@ -1509,6 +1516,11 @@ app.Configure(config =>
             .WithExample(["codex", "connect", "agentics.dk"])
             .WithExample(["codex", "connect", "http://localhost:3000", "--use", "my-project"])
             .WithExample(["codex", "connect", "--all"]);
+
+        codex.AddCommand<PKS.Commands.Codex.CodexOpenCommand>("open")
+            .WithDescription("Start Codex with a connected profile, and with its key when it needs one")
+            .WithExample(["codex", "open", "agentics-my-project"])
+            .WithExample(["codex", "open", "agentics-my-project", "--", "exec", "Say hello"]);
 
         codex.AddCommand<PKS.Commands.Codex.CodexProfilesCommand>("profiles")
             .WithDescription("List the Codex profiles connected from platforms")

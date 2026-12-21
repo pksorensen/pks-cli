@@ -64,6 +64,12 @@ public sealed record OidcEndpoints(
     string? DeviceAuthorizationEndpoint,
     string? AuthorizationEndpoint)
 {
+    /// <summary>
+    /// The server says that it names itself in every authorization response
+    /// (<c>authorization_response_iss_parameter_supported</c>, RFC 9207 §3). One without is then not its own.
+    /// </summary>
+    public bool SendsIssuer { get; init; }
+
     /// A provider without the device endpoint cannot log in a headless CLI at
     /// all, and saying so early beats a 400 from a URL we invented.
     public bool SupportsDeviceGrant => !string.IsNullOrEmpty(DeviceAuthorizationEndpoint);

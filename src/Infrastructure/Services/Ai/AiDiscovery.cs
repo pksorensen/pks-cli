@@ -1,5 +1,6 @@
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using PKS.Infrastructure.Services.Oidc;
 
 namespace PKS.Infrastructure.Services.Ai;
 
@@ -76,6 +77,26 @@ public sealed record AiDiscoveryDocument(
     }
 }
 
+/// <summary>What an origin says about being an AI platform, for a caller that also knows other protocols.</summary>
+public enum AiProbeOutcome
+{
+    /// <summary>It publishes a discovery document this pks can use.</summary>
+    Platform,
+
+    /// <summary>It does not claim to be one: no document, a web page, or JSON about something else.</summary>
+    NotOne,
+
+    /// <summary>It claims to be one, and its document breaks a rule or is of a version pks does not speak.</summary>
+    Refused,
+
+    /// <summary>It gave no answer to go by: overloaded, broken, or not reached.</summary>
+    Unknown,
+}
+
+/// <param name="Problem">Why there is no document, for the person.</param>
+/// <param name="Unreachable">Nothing answered, as opposed to an answer that is an error.</param>
+public sealed record AiProbe(AiProbeOutcome Outcome, AiDiscoveryDocument? Document, string? Problem, bool Unreachable = false);
+
 /// <summary>
 /// Fetches <c>/.well-known/ai-platform</c> and applies the client rules of
 /// spec §6.4 rules 1–3. Rule 4 (issuer metadata) is the caller's, through <c>IOidcDiscovery</c>.
@@ -83,6 +104,25 @@ public sealed record AiDiscoveryDocument(
 public sealed class AiDiscovery(HttpClient http)
 {
     public async Task<AiDiscoveryDocument> FetchAsync(string canonicalPlatformId, CancellationToken ct = default)
+    {
+        var (document, _, failure, _) = await ReadAsync(canonicalPlatformId, ct);
+
+        return document ?? throw failure!;
+    }
+
+    /// <summary>
+    /// The same request for a caller that can go on without: it tells "this is not one" from "this
+    /// says it is one and cannot be trusted" and from "there was no telling".
+    /// </summary>
+    public async Task<AiProbe> ProbeAsync(string canonicalPlatformId, CancellationToken ct = default)
+    {
+        var (document, outcome, failure, unreachable) = await ReadAsync(canonicalPlatformId, ct);
+
+        return new AiProbe(outcome, document, failure?.Message, unreachable);
+    }
+
+    private async Task<(AiDiscoveryDocument? Document, AiProbeOutcome Outcome, AiCliException? Failure, bool Unreachable)> ReadAsync(
+        string canonicalPlatformId, CancellationToken ct)
     {
         var url = canonicalPlatformId + "/.well-known/ai-platform";
         string body;
@@ -92,34 +132,50 @@ public sealed class AiDiscovery(HttpClient http)
             // §6.1: a redirect of discovery is never followed (the client does not auto-redirect),
             // and any 3xx is a refusal that names where it pointed.
             if ((int)resp.StatusCode is >= 300 and < 400)
-                throw new AiCliException(AiExit.Error,
+                return Failed(AiProbeOutcome.NotOne,
                     $"Refusing {canonicalPlatformId}: GET /.well-known/ai-platform redirected to '{resp.Headers.Location}'. Discovery is not followed through a redirect.");
-            body = await resp.Content.ReadAsStringAsync(ct);
+            body = await JsonBody.ReadAsync(resp.Content, ct);
             if (!resp.IsSuccessStatusCode)
-                throw new AiCliException(AiExit.Error,
+                return Failed((int)resp.StatusCode is 408 or 429 or >= 500 ? AiProbeOutcome.Unknown : AiProbeOutcome.NotOne,
                     $"{canonicalPlatformId} is not an AI platform: GET /.well-known/ai-platform answered {(int)resp.StatusCode}.");
         }
         catch (HttpRequestException ex)
         {
-            throw new AiCliException(AiExit.Error, $"Cannot reach {canonicalPlatformId}: {ex.Message}");
+            return Failed(AiProbeOutcome.Unknown, $"Cannot reach {canonicalPlatformId}: {ex.Message}", unreachable: true);
         }
         catch (TaskCanceledException) when (!ct.IsCancellationRequested)
         {
-            throw new AiCliException(AiExit.Error, $"Cannot reach {canonicalPlatformId}: timed out.");
+            return Failed(AiProbeOutcome.Unknown, $"Cannot reach {canonicalPlatformId}: timed out.", unreachable: true);
         }
 
-        JsonObject doc;
+        var claims = false;
         try
         {
-            doc = JsonNode.Parse(body) as JsonObject
-                  ?? throw new AiCliException(AiExit.Error, "The discovery document is not a JSON object.");
+            if (JsonNode.Parse(body) is not JsonObject doc)
+                return Failed(AiProbeOutcome.NotOne, "The discovery document is not a JSON object.");
+
+            claims = Str(doc["contract"])?.StartsWith("ai-platform/", StringComparison.Ordinal) == true;
+
+            return (Parse(canonicalPlatformId, doc), AiProbeOutcome.Platform, null, false);
         }
         catch (JsonException ex)
         {
-            throw new AiCliException(AiExit.Error, $"The discovery document is not JSON: {ex.Message}");
+            return Failed(AiProbeOutcome.NotOne, $"The discovery document is not JSON: {ex.Message}");
+        }
+        catch (AiCliException ex)
+        {
+            return (null, claims ? AiProbeOutcome.Refused : AiProbeOutcome.NotOne, ex, false);
+        }
+        catch (Exception ex) when (ex is ArgumentException or InvalidOperationException)
+        {
+            // A member given twice, or half a character. A document that hides its own contract this
+            // way gets no benefit of the doubt.
+            return Failed(AiProbeOutcome.Refused, $"The discovery document cannot be read: {ex.Message}");
         }
 
-        return Parse(canonicalPlatformId, doc);
+        static (AiDiscoveryDocument?, AiProbeOutcome, AiCliException?, bool) Failed(
+            AiProbeOutcome outcome, string message, bool unreachable = false)
+            => (null, outcome, new AiCliException(AiExit.Error, message), unreachable);
     }
 
     /// <summary>Validation separated from IO so the origin rules are testable on their own.</summary>

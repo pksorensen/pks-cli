@@ -17,6 +17,7 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// </para>
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public class CodexTomlEditorTests
 {

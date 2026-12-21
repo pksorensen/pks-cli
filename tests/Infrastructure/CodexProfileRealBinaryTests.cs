@@ -199,4 +199,119 @@ public sealed class CodexProfileRealBinaryTests : IDisposable
         fixedUp.ExitCode.Should().Be(0, $"we should have repaired it; got: {fixedUp.Output}");
         fixedUp.Output.Should().Contain("github", "the reader's own server survives the repair");
     }
+
+    private static AspProfile KeyedProfile(string gateway, string? header, string id = "home") => new()
+    {
+        Id = id,
+        DisplayName = "Home",
+        Provider = new AspProvider
+        {
+            Name = "Gateway \"x\"\n[evil]\u0001\u007f\u0085\\",
+            BaseUrl = $"{gateway}/v1",
+            WireApi = "responses",
+            Auth = new AspAuth { EnvVar = "KEY", Header = header },
+        },
+        Model = new AspModel { Default = "model-a" },
+        McpServers = [new AspMcpServer { Name = "tools.v1", Url = $"{gateway}/mcp", Auth = new AspAuth { EnvVar = "KEY", Header = header } }],
+        Credential = $"{gateway}/credential",
+    };
+
+    /// <summary>
+    /// The whole way from a profile to the wire: our files, our launcher, the real Codex, and a gateway
+    /// on this machine that writes down which headers arrived.
+    /// </summary>
+    [Theory]
+    [InlineData("Api-Key")]
+    [InlineData(null)]
+    public async Task Codex_SendsTheKeyWhereTheProfileSays_ToTheModelAndToTheServer(string? header)
+    {
+        if (!CodexOnPath()) return;
+
+        using var gateway = new System.Net.HttpListener();
+        var origin = $"http://127.0.0.1:{FreePort()}";
+        gateway.Prefixes.Add(origin + "/");
+        gateway.Start();
+        var seen = new System.Collections.Concurrent.ConcurrentDictionary<string, (string? Named, string? Bearer)>();
+        var model = "";
+        var serving = Task.Run(async () =>
+        {
+            while (gateway.IsListening)
+            {
+                System.Net.HttpListenerContext context;
+                try { context = await gateway.GetContextAsync(); }
+                catch (Exception ex) when (ex is System.Net.HttpListenerException or InvalidOperationException) { return; }
+
+                seen.TryAdd(context.Request.Url!.AbsolutePath, (context.Request.Headers["Api-Key"], context.Request.Headers["Authorization"]));
+                if (context.Request.Url.AbsolutePath == "/v1/responses")
+                    model = await new StreamReader(context.Request.InputStream).ReadToEndAsync();
+                context.Response.StatusCode = 400;
+                context.Response.Close();
+            }
+        });
+
+        const string p = "https://agentics.dk";
+        var ledger = new CodexProfileLedger();
+        var ns = CodexProfileWriter.Apply(
+            new CodexApplyRequest(p, "example", "Example", null, null, KeyedProfile(origin, header), MakeActive: false), ledger).Namespace;
+
+        var start = CodexLauncher.BuildStartInfo(CodexProgram.Find(false, null, null, _ => false), ns, ["exec", "--skip-git-repo-check", "hi"], CodexProfileApplier.EnvVarFor(p, "home"),
+            PKS.Infrastructure.Services.Security.SecretValue.From("the-key"));
+        start.WorkingDirectory = _home;
+        start.RedirectStandardInput = start.RedirectStandardOutput = start.RedirectStandardError = true;
+        start.Environment["CODEX_HOME"] = _home;
+        using var codex = Process.Start(start)!;
+        codex.StandardInput.Close();
+        var output = codex.StandardOutput.ReadToEndAsync();
+        var errors = codex.StandardError.ReadToEndAsync();
+        try
+        {
+            await codex.WaitForExitAsync(new CancellationTokenSource(TimeSpan.FromSeconds(40)).Token);
+        }
+        catch (OperationCanceledException)
+        {
+            codex.Kill(entireProcessTree: true);
+        }
+
+        gateway.Stop();
+        await serving;
+        var said = await output + await errors;
+
+        var expected = header is null ? ((string?)null, (string?)"Bearer the-key") : ("the-key", null);
+        seen.Should().ContainKey("/v1/responses", said);
+        seen["/v1/responses"].Should().Be(expected);
+        seen.Should().ContainKey("/mcp", said);
+        seen["/mcp"].Should().Be(expected);
+        said.Should().NotContain("the-key");
+
+        // A platform that runs no hosted tools answers 400 to a request that has one, so it may not be there.
+        using var asked = System.Text.Json.JsonDocument.Parse(model);
+        asked.RootElement.GetProperty("tools").EnumerateArray().Select(t => t.GetProperty("type").GetString())
+            .Should().NotBeEmpty().And.NotContain(t => t!.StartsWith("web_search", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void Codex_TakesTheNamesWeMakeOfWhatAPlatformMayPublish()
+    {
+        if (!CodexOnPath()) return;
+
+        var ledger = new CodexProfileLedger();
+        foreach (var id in new[] { "a.dev", "a-dev", "A_1.2-x" })
+        {
+            var ns = CodexProfileWriter.Apply(
+                new CodexApplyRequest("https://agentics.dk", "ex.ample", "Example", null, null, KeyedProfile("https://gateway.test", null, id), false),
+                ledger).Namespace;
+
+            var listed = Run("-p", ns, "mcp", "list");
+            listed.ExitCode.Should().Be(0, $"{ns}: {listed.Output}");
+            listed.Output.Should().Contain("tools.v1");
+        }
+    }
+
+    private static int FreePort()
+    {
+        using var listener = new System.Net.Sockets.TcpListener(System.Net.IPAddress.Loopback, 0);
+        listener.Start();
+
+        return ((System.Net.IPEndPoint)listener.LocalEndpoint).Port;
+    }
 }

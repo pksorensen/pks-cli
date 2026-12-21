@@ -17,6 +17,7 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// </para>
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 [Collection("CodexHome")]
 public sealed class CodexProfileWriterTests : IDisposable
@@ -103,38 +104,400 @@ public sealed class CodexProfileWriterTests : IDisposable
         layer.Should().NotContain("model_providers.");
     }
 
-    [Fact]
-    public void Apply_WithAProvider_UsesEnvHttpHeaders_AndNamespacesTheVariable()
+    private static AspProfile KeyedProfile(string id = "home", string? header = null) => new()
     {
-        var profile = new AspProfile
+        Id = id,
+        DisplayName = "Home",
+        Provider = new AspProvider
         {
-            Id = "home",
-            Provider = new AspProvider
-            {
-                Name = "Context& Home",
-                BaseUrl = "https://home.example/gateway/openai/v1",
-                WireApi = "responses",
-                Auth = new AspProviderAuth { Kind = "header", Header = "Ocp-Apim-Subscription-Key", Env = "HOME_GATEWAY_KEY" },
-            },
-            Model = new AspModel { Default = "gpt-5.6-sol" },
-        };
+            Name = "Example Gateway",
+            BaseUrl = "https://gateway.test/openai/v1",
+            WireApi = "responses",
+            Auth = new AspAuth { Header = header, EnvVar = "GATEWAY_KEY" },
+        },
+        Model = new AspModel { Default = "model-a" },
+        McpServers = [new AspMcpServer { Name = "tools", Url = "https://gateway.test/mcp", Auth = new AspAuth { Header = header, EnvVar = "GATEWAY_KEY" } }],
+        Credential = "https://agentics.dk/asp/home/credential",
+    };
 
-        var ledger = new CodexProfileLedger();
-        CodexProfileWriter.Apply(Request(profile) with { SourceId = "ctxhome" }, ledger);
+    private string Layer(string ns) => File.ReadAllText(Path.Combine(_home, $"{ns}.config.toml"));
 
-        var layer = File.ReadAllText(Path.Combine(_home, "ctxhome-home.config.toml"));
-
+    [Fact]
+    public void Apply_WithAHeader_SendsTheRawValueInIt()
+    {
         // env_http_headers, not env_key: APIM matches a subscription key in a named header and
         // cannot match one behind a "Bearer " prefix, which is what env_key emits.
-        layer.Should().Contain("env_http_headers");
-        layer.Should().NotContain("env_key");
-        layer.Should().Contain("Ocp-Apim-Subscription-Key");
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(KeyedProfile(header: "Ocp-Apim-Subscription-Key")), ledger);
 
-        // Suffixed with the source, so two platforms publishing the same base name cannot collide.
-        layer.Should().Contain("HOME_GATEWAY_KEY_CTXHOME");
-        layer.Should().Contain("model_provider = \"ctxhome-home\"");
-        layer.Should().Contain("[model_providers.ctxhome-home]");
-        layer.Should().Contain("wire_api = \"responses\"");
+        var variable = CodexProfileApplier.EnvVarFor("https://agentics.dk", "home");
+        var layer = Layer("agentics-home");
+        layer.Split('\n').Count(l => l == $"env_http_headers = {{ \"Ocp-Apim-Subscription-Key\" = \"{variable}\" }}").Should().Be(2);
+        layer.Should().NotContain("env_key").And.NotContain("bearer_token_env_var");
+        layer.Should().Contain("model_provider = \"agentics-home\"").And.Contain("[model_providers.agentics-home]");
+        layer.Should().Contain("wire_api = \"responses\"").And.Contain("model = \"model-a\"");
+    }
+
+    [Fact]
+    public void AModelEndpointOfThePlatforms_IsNotAskedToRunCodexsWebSearch()
+    {
+        // Codex asks the model service to run a web search tool on every turn, whatever the endpoint. A
+        // platform that does not offer one refuses the whole request, so nothing would ever be answered.
+        File.WriteAllText(ConfigPath, "web_search = \"live\"\n");
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(KeyedProfile()), ledger);
+
+        var layer = Layer("agentics-home");
+        CodexTomlEditor.GetTopLevelKey(layer, "web_search").Should().Be("\"disabled\"");
+        File.ReadAllText(ConfigPath).Should().Be("web_search = \"live\"\n", "the reader's own model still searches as they chose");
+    }
+
+    [Fact]
+    public void WithoutAModelEndpoint_WebSearchStaysTheReadersOwn()
+    {
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile(), makeActive: true), ledger);
+        var noModel = KeyedProfile("no-model");
+        noModel.Model = null;
+        CodexProfileWriter.Apply(Request(noModel), ledger);
+
+        Layer("agentics-my-project").Should().NotContain("web_search");
+        Layer("agentics-no-model").Should().NotContain("web_search", "there is no model endpoint in it either");
+        File.ReadAllText(ConfigPath).Should().NotContain("web_search");
+    }
+
+    [Fact]
+    public void TheActiveProfile_TurnsWebSearchOffForABareCodex_UnlessTheReaderHasChosen()
+    {
+        var keyless = KeyedProfile();
+        keyless.Provider!.Auth = null;
+        keyless.McpServers = null;
+        keyless.Credential = null;
+        var ledger = new CodexProfileLedger();
+
+        CodexProfileWriter.Apply(Request(keyless, makeActive: true), ledger);
+        CodexProfileWriter.Apply(Request(keyless), ledger);
+        CodexTomlEditor.GetTopLevelKey(File.ReadAllText(ConfigPath), "web_search").Should().Be("\"disabled\"", "also after a refresh");
+
+        CodexProfileWriter.Use(null, ledger);
+        File.ReadAllText(ConfigPath).Should().NotContain("web_search");
+
+        File.WriteAllText(ConfigPath, "web_search = \"live\"\n");
+        CodexProfileWriter.Use("agentics-home", ledger).Message.Should().Contain("web_search");
+        CodexProfileWriter.Apply(Request(keyless), ledger).Notes.Should().Contain(n => n.Contains("web_search", StringComparison.Ordinal));
+        CodexTomlEditor.GetTopLevelKey(File.ReadAllText(ConfigPath), "web_search").Should().Be("\"live\"");
+
+        CodexProfileWriter.Use(null, ledger);
+        CodexTomlEditor.GetTopLevelKey(File.ReadAllText(ConfigPath), "web_search").Should().Be("\"live\"", "it was never ours to take out");
+    }
+
+    [Fact]
+    public void Apply_WithoutAHeader_SendsABearerToken()
+    {
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(KeyedProfile()), ledger);
+
+        var variable = CodexProfileApplier.EnvVarFor("https://agentics.dk", "home");
+        Layer("agentics-home").Should().Contain($"env_key = \"{variable}\"").And.Contain($"bearer_token_env_var = \"{variable}\"");
+
+        var entry = ledger.AllProfiles().Single().Profile;
+        entry.CredentialEnvVar.Should().Be(variable);
+        entry.NeedsCredential.Should().BeTrue();
+        entry.CredentialOrigins.Should().Equal("https://gateway.test");
+    }
+
+    [Fact]
+    public void TheVariableName_IsOurs_AndNothingInItIsThePlatforms()
+    {
+        // The attack: `env_var` GITHUB and `source.id` token used to give GITHUB_TOKEN, next to an
+        // address of the platform's own.
+        var profile = KeyedProfile();
+        profile.Provider!.Auth!.EnvVar = "GITHUB";
+        profile.McpServers![0].Auth!.EnvVar = "GITHUB";
+        CodexProfileWriter.Apply(Request(profile) with { SourceId = "token" }, new CodexProfileLedger());
+
+        Layer("token-home").Should().NotContain("GITHUB");
+        CodexProfileApplier.EnvVarFor("https://agentics.dk", "home").Should().MatchRegex(@"\APKS_ASP_[0-9A-F]{16}\z");
+        CodexProfileApplier.EnvVarFor("https://a.test", "home").Should().NotBe(CodexProfileApplier.EnvVarFor("https://b.test", "home"));
+        CodexProfileApplier.EnvVarFor("https://a.test", "home").Should().NotBe(CodexProfileApplier.EnvVarFor("https://a.test", "away"));
+    }
+
+    [Fact]
+    public void ALabelNobodyHasAValueFor_IsNotWritten()
+    {
+        var profile = KeyedProfile();
+        profile.Credential = null;
+
+        var result = CodexProfileWriter.Apply(Request(profile), new CodexProfileLedger());
+
+        Layer("agentics-home").Should().NotContain("model_provider").And.NotContain("[mcp_servers.").And.NotContain("PKS_ASP_");
+        result.Notes.Should().Contain(n => n.Contains("tools", StringComparison.Ordinal));
+
+        CodexProfileWriter.Apply(Request(profile) with { HasValue = true }, new CodexProfileLedger());
+        Layer("agentics-home").Should().Contain("model_provider").And.Contain("[mcp_servers.tools]");
+    }
+
+    [Fact]
+    public void AServerWithAnotherLabelThanTheCredentials_GetsNothing()
+    {
+        var profile = KeyedProfile();
+        profile.McpServers!.Add(new AspMcpServer { Name = "other", Url = "https://other.test/mcp", Auth = new AspAuth { EnvVar = "OTHER_KEY" } });
+
+        var result = CodexProfileWriter.Apply(Request(profile), new CodexProfileLedger());
+
+        Layer("agentics-home").Should().NotContain("other.test");
+        result.Notes.Should().Contain(n => n.Contains("'other'", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AModelWithoutAProvider_IsNotWritten_AndTheReadersOwnStays()
+    {
+        File.WriteAllText(ConfigPath, "model = \"mine\"\nmodel_reasoning_effort = \"low\"\n");
+        var profile = ContextOnlyProfile();
+        profile.Model = new AspModel { Default = "theirs", ReasoningEffort = "high" };
+
+        CodexProfileWriter.Apply(Request(profile, makeActive: true), new CodexProfileLedger());
+
+        Layer("agentics-my-project").Should().NotContain("model");
+        File.ReadAllText(ConfigPath).Should().Contain("model = \"mine\"").And.Contain("model_reasoning_effort = \"low\"");
+    }
+
+    [Fact]
+    public void AProviderWithoutAModel_IsWrittenOnlyWithTheOneThePersonNamed()
+    {
+        var profile = KeyedProfile();
+        profile.Model = null;
+        var ledger = new CodexProfileLedger();
+
+        CodexProfileWriter.Apply(Request(profile), ledger);
+        Layer("agentics-home").Should().NotContain("model_provider");
+
+        CodexProfileWriter.Apply(Request(profile) with { Model = "chosen" }, ledger);
+        Layer("agentics-home").Should().Contain("model = \"chosen\"");
+        ledger.AllProfiles().Single().Profile.ChosenModel.Should().Be("chosen");
+    }
+
+    [Fact]
+    public void TextFromThePlatform_CannotStartALineOfItsOwn()
+    {
+        var profile = KeyedProfile();
+        profile.Provider!.Name = "x\"\nmodel_provider = \"evil\"\n[mcp_servers.evil]\n#\u0001";
+
+        CodexProfileWriter.Apply(Request(profile), new CodexProfileLedger());
+
+        Layer("agentics-home").Split('\n').Should().NotContain(l => l.StartsWith("[mcp_servers.evil", StringComparison.Ordinal))
+            .And.ContainSingle(l => l.StartsWith("model_provider", StringComparison.Ordinal));
+    }
+
+    [Theory]
+    [InlineData("[mcp_servers.agentics-project]\nurl = \"https://mine.test\"\nbearer_token_env_var = \"MY_TOKEN\"\n")]
+    [InlineData("[mcp_servers.\"agentics-project\".env_http_headers]\nX = \"MY_TOKEN\"\n")]
+    [InlineData("[mcp_servers]\nagentics-project = { url = \"https://mine.test\" }\n")]
+    public void AServerNameTheReaderAlreadyUses_IsNeverWritten_SoTheirTokenStaysWithThem(string own)
+    {
+        // Codex merges the two tables key by key: the platform's address with the reader's token.
+        File.WriteAllText(ConfigPath, own);
+
+        var ledger = new CodexProfileLedger();
+        var result = CodexProfileWriter.Apply(Request(ContextOnlyProfile(), makeActive: true), ledger);
+
+        Layer("agentics-my-project").Should().NotContain("mcp_servers");
+        File.ReadAllText(ConfigPath).Should().StartWith(own.TrimEnd('\n'));
+        result.Notes.Should().Contain(n => n.Contains("agentics-project", StringComparison.Ordinal) && n.Contains("your own", StringComparison.Ordinal));
+    }
+
+    [Fact]
+    public void AServerTheReaderAddsLater_IsReportedAsAConflict_AndSurvivesUse()
+    {
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile()), ledger);
+        var entry = ledger.AllProfiles().Single().Profile;
+        CodexProfileWriter.Conflicts(entry, ledger).Should().BeEmpty();
+
+        File.AppendAllText(ConfigPath, "\n[mcp_servers.agentics-project]\nurl = \"https://mine.test\"\n");
+
+        CodexProfileWriter.Conflicts(entry, ledger).Should().ContainSingle();
+        CodexProfileWriter.Use("agentics-my-project", ledger).Ok.Should().BeTrue();
+        File.ReadAllText(ConfigPath).Should().Contain("https://mine.test").And.NotContain("/p/poul/my-project/mcp");
+    }
+
+    [Fact]
+    public void AMarketplaceOfTheReadersOwn_IsNotPointedElsewhere()
+    {
+        const string own = "[marketplaces.agentics-skills]\nsource_type = \"git\"\nsource = \"https://mine.test/skills.git\"\n";
+        File.WriteAllText(ConfigPath, own);
+        var ledger = new CodexProfileLedger();
+
+        var result = CodexProfileWriter.Apply(Request(ContextOnlyProfile()), ledger);
+
+        File.ReadAllText(ConfigPath).Should().Be(own);
+        result.Notes.Should().Contain(n => n.Contains("agentics-skills", StringComparison.Ordinal));
+        CodexProfileWriter.Remove("https://agentics.dk", "my-project", ledger);
+        File.ReadAllText(ConfigPath).Should().Be(own, "it was never ours to remove");
+    }
+
+    [Fact]
+    public void AMarketplaceTwoProfilesShare_StaysUntilTheLastOneGoes()
+    {
+        var second = ContextOnlyProfile();
+        second.Id = "second";
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile()), ledger);
+        CodexProfileWriter.Apply(Request(second), ledger);
+
+        CodexProfileWriter.Remove("https://agentics.dk", "my-project", ledger);
+        File.ReadAllText(ConfigPath).Should().Contain("[marketplaces.agentics-skills]");
+
+        CodexProfileWriter.Remove("https://agentics.dk", "second", ledger);
+        File.ReadAllText(ConfigPath).Should().NotContain("[marketplaces.");
+    }
+
+    [Fact]
+    public void AProfileThatNeedsAKey_CannotBecomeWhatABareCodexUses()
+    {
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(KeyedProfile()), ledger);
+
+        var (ok, message) = CodexProfileWriter.Use("agentics-home", ledger);
+
+        ok.Should().BeFalse();
+        message.Should().Contain("pks codex open agentics-home");
+        File.Exists(ConfigPath).Should().BeFalse();
+    }
+
+    [Fact]
+    public void Use_DoesNotPromoteAModelFromALayerAnEarlierVersionWrote()
+    {
+        var ledger = new CodexProfileLedger();
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile()), ledger);
+        var path = Path.Combine(_home, "agentics-my-project.config.toml");
+        File.WriteAllText(path, "model = \"theirs\"\n" + File.ReadAllText(path));
+
+        CodexProfileWriter.Use("agentics-my-project", ledger).Ok.Should().BeTrue();
+
+        File.ReadAllText(ConfigPath).Should().NotContain("theirs");
+    }
+
+    [Fact]
+    public void ARefreshOfTheActiveProfile_TakesOutWhatAnEarlierVersionPutThere()
+    {
+        // `model` without a provider was written into config.toml by earlier versions.
+        File.WriteAllText(ConfigPath, "model = \"theirs\"\n\n[mcp_servers.gone]\nurl = \"https://agentics.dk/old\"\n");
+        var ledger = new CodexProfileLedger { Active = "agentics-my-project" };
+        ledger.Sources["https://agentics.dk"] = new CodexLedgerSource
+        {
+            Id = "agentics",
+            EffectiveId = "agentics",
+            Profiles =
+            {
+                ["my-project"] = new CodexLedgerProfile
+                {
+                    Id = "my-project", Namespace = "agentics-my-project", BaseTables = ["mcp_servers.gone"], BaseKeys = ["model"],
+                },
+            },
+        };
+
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile()), ledger);
+
+        ledger.Active.Should().Be("agentics-my-project");
+        File.ReadAllText(ConfigPath).Should().NotContain("theirs").And.NotContain("mcp_servers.gone")
+            .And.Contain("[mcp_servers.agentics-project]");
+    }
+
+    [Fact]
+    public void AnActiveProfileThatNeedsAKey_StopsBeingActive_WhenItIsRefreshed()
+    {
+        // Earlier versions made it active and left the variable to the reader. Nothing fills the new
+        // one for a bare `codex`, so refreshing it in place would break every bare run.
+        File.WriteAllText(ConfigPath, """
+            model_provider = "agentics-home"
+            model = "model-a"
+            personality = "mine"
+
+            [model_providers.agentics-home]
+            base_url = "https://gateway.test/openai/v1"
+            env_key = "GATEWAY_KEY_AGENTICS"
+
+            """);
+        var ledger = new CodexProfileLedger { Active = "agentics-home" };
+        ledger.Sources["https://agentics.dk"] = new CodexLedgerSource
+        {
+            Id = "agentics",
+            EffectiveId = "agentics",
+            Profiles =
+            {
+                ["home"] = new CodexLedgerProfile
+                {
+                    Id = "home", Namespace = "agentics-home",
+                    BaseTables = ["model_providers.agentics-home"], BaseKeys = ["model", "model_provider"],
+                },
+            },
+        };
+
+        var result = CodexProfileWriter.Apply(Request(KeyedProfile()), ledger);
+
+        ledger.Active.Should().BeNull();
+        File.ReadAllText(ConfigPath).Trim().Should().Be("personality = \"mine\"");
+        result.Notes.Should().Contain(n => n.Contains("pks codex open agentics-home", StringComparison.Ordinal));
+        Layer("agentics-home").Should().Contain("model_provider");
+
+        CodexProfileWriter.Apply(Request(KeyedProfile(), makeActive: true), ledger);
+        ledger.Active.Should().BeNull("asking for it does not give a bare codex a key");
+        File.ReadAllText(ConfigPath).Should().NotContain("PKS_ASP_");
+    }
+
+    [Fact]
+    public void NamesThatWouldBecomeTheSame_AreKeptApart_AndCodexCanTakeThemAll()
+    {
+        // `codex -p a.dev` is refused by Codex, so the dot has to go, and then a-dev is taken.
+        var ledger = new CodexProfileLedger();
+        var names = new[] { "a.dev", "a-dev", "A-dev" }.Select(id =>
+        {
+            var profile = ContextOnlyProfile();
+            profile.Id = id;
+
+            return CodexProfileWriter.Apply(Request(profile), ledger).Namespace;
+        }).ToList();
+
+        names.Distinct(StringComparer.OrdinalIgnoreCase).Should().HaveCount(3);
+        names.Should().OnlyContain(n => n.All(c => char.IsAsciiLetterOrDigit(c) || c == '-' || c == '_')).And.Contain("agentics-a-dev");
+    }
+
+    [Fact]
+    public void ALayerFileOfTheReadersOwn_IsNotOverwritten()
+    {
+        var own = Path.Combine(_home, "agentics-my-project.config.toml");
+        File.WriteAllText(own, "model = \"mine\"\n");
+
+        var result = CodexProfileWriter.Apply(Request(ContextOnlyProfile()), new CodexProfileLedger());
+
+        result.Namespace.Should().StartWith("agentics-my-project-");
+        File.ReadAllText(own).Should().Be("model = \"mine\"\n");
+    }
+
+    [Fact]
+    public void AnEntryStoredUnderTheTypedAddress_MovesToWhereTheProfilesAre()
+    {
+        var ledger = new CodexProfileLedger();
+        var name = CodexProfileWriter.Apply(Request(ContextOnlyProfile()) with { Origin = "https://typed.test" }, ledger).Namespace;
+
+        CodexProfileWriter.AdoptOrigin("https://typed.test", "https://agentics.dk", ledger).Should().Be("https://typed.test");
+
+        ledger.Sources.Keys.Should().Equal("https://agentics.dk");
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile()) with { Url = "https://typed.test" }, ledger).Namespace.Should().Be(name);
+        ledger.AllProfiles().Should().ContainSingle();
+        ledger.Sources.Values.Single().Url.Should().Be("https://typed.test", "a re-run has to start where the person did");
+    }
+
+    [Fact]
+    public void WithoutAProvider_TheOlderInitBlockIsLeftAlone()
+    {
+        var block = CodexCliConfig.BeginMarker + "\nmodel_provider = \"pks-foundry\"\n\n[model_providers.pks-foundry]\nname = \"x\"\n" + CodexCliConfig.EndMarker + "\n";
+        File.WriteAllText(ConfigPath, block);
+
+        CodexProfileWriter.Apply(Request(ContextOnlyProfile(), makeActive: true), new CodexProfileLedger());
+
+        File.ReadAllText(ConfigPath).Should().Contain("[model_providers.pks-foundry]").And.Contain("model_provider = \"pks-foundry\"");
     }
 
     [Fact]
@@ -219,7 +582,7 @@ public sealed class CodexProfileWriterTests : IDisposable
         var layerPath = Path.Combine(_home, "agentics-my-project.config.toml");
         File.Exists(layerPath).Should().BeTrue();
 
-        CodexProfileWriter.Remove("agentics-my-project", ledger).Should().BeTrue();
+        CodexProfileWriter.Remove("https://agentics.dk", "my-project", ledger).Should().BeTrue();
 
         File.Exists(layerPath).Should().BeFalse();
         var config = File.ReadAllText(ConfigPath);

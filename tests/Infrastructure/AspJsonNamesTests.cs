@@ -8,6 +8,7 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// The casing tolerance that lets one client read both adopters.
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
 public sealed class AspJsonNamesTests
 {

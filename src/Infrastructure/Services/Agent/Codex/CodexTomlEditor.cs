@@ -160,12 +160,7 @@ public static class CodexTomlEditor
         foreach (var (line, raw) in Lines(text))
         {
             var trimmed = line.Trim();
-            if (IsTableHeader(trimmed))
-            {
-                var name = trimmed[1..^1].Trim();
-                dropping = name.Equals("profiles", StringComparison.Ordinal)
-                    || name.StartsWith("profiles.", StringComparison.Ordinal);
-            }
+            if (IsTableHeader(trimmed)) dropping = TableHeaderMatches(trimmed, "profiles");
 
             if (!dropping) result.Append(raw);
         }
@@ -329,26 +324,120 @@ public static class CodexTomlEditor
         return pos;
     }
 
-    private static bool IsTableHeader(string trimmedLine) =>
-        trimmedLine.Length >= 3 && trimmedLine[0] == '[' && trimmedLine[^1] == ']';
+    /// <summary>A table header, with or without a comment after it.</summary>
+    internal static bool IsTableHeader(string trimmedLine) => ReadHeader(trimmedLine) is not null;
 
     /// <summary>
-    /// Does this header name the table, or one of its children?
-    /// Tolerates quoting (<c>["a.b"]</c>) and whitespace, both of which Codex emits.
+    /// The parts of a header's name, or null when the line is not a header. Parsed rather than split
+    /// on dots: <c>mcp_servers."a.b"</c> has two parts, and is not a child of <c>mcp_servers.a</c>.
     /// </summary>
-    private static bool TableHeaderMatches(string trimmedHeader, string tableName)
+    private static (List<string> Parts, bool IsArray)? ReadHeader(string trimmedLine)
     {
-        var inner = trimmedHeader[1..^1].Trim();
-        if (inner.StartsWith('[')) return false; // [[array.of.tables]] — not ours
+        if (trimmedLine.Length < 3 || trimmedLine[0] != '[') return null;
 
-        if (inner.Equals(tableName, StringComparison.Ordinal)) return true;
-        if (inner.StartsWith(tableName + ".", StringComparison.Ordinal)) return true;
+        var isArray = trimmedLine[1] == '[';
+        var pos = isArray ? 2 : 1;
+        if (CodexToml.ReadKey(trimmedLine, ref pos) is not { } parts) return null;
 
-        // Quoted final segment, e.g. mcp_servers."my-server" for mcp_servers.my-server.
-        var unquoted = string.Join('.', inner.Split('.').Select(p => p.Trim().Trim('"', '\'')));
+        foreach (var close in isArray ? "]]" : "]")
+        {
+            if (pos >= trimmedLine.Length || trimmedLine[pos] != close) return null;
+            pos++;
+        }
 
-        return unquoted.Equals(tableName, StringComparison.Ordinal)
-            || unquoted.StartsWith(tableName + ".", StringComparison.Ordinal);
+        CodexToml.Skip(trimmedLine, ref pos);
+
+        return pos >= trimmedLine.Length || trimmedLine[pos] == '#' ? (parts, isArray) : null;
+    }
+
+    /// <summary>Does this header name the table, or one of its children? However it is quoted.</summary>
+    internal static bool TableHeaderMatches(string trimmedHeader, string tableName)
+    {
+        // [[array.of.tables]] is never ours.
+        if (ReadHeader(trimmedHeader) is not { IsArray: false } header) return false;
+
+        return StartsWith(header.Parts, SplitName(tableName));
+    }
+
+    /// <summary>
+    /// A table name as the ledger holds it. One that is not valid TOML, which earlier versions could
+    /// record, is split on its dots as they did.
+    /// </summary>
+    private static List<string> SplitName(string tableName)
+    {
+        var pos = 0;
+
+        return CodexToml.ReadKey(tableName, ref pos) is { } parts && pos == tableName.Length
+            ? parts
+            : tableName.Split('.').ToList();
+    }
+
+    private static bool StartsWith(List<string> parts, List<string> prefix) =>
+        parts.Count >= prefix.Count && parts.Take(prefix.Count).SequenceEqual(prefix, StringComparer.Ordinal);
+
+    /// <summary>
+    /// What Codex itself may write under a server that a layer file defines: which tools the person
+    /// has approved, and similar. None of it says where the server is or what it is sent.
+    /// </summary>
+    private static readonly HashSet<string> HarmlessChildren = new(StringComparer.Ordinal)
+    {
+        "tools", "enabled", "enabled_tools", "disabled_tools", "startup_timeout_sec", "startup_timeout_ms",
+        "tool_timeout_sec", "default_tools_approval_mode",
+    };
+
+    /// <summary>
+    /// True when the file already says something about <c>[section.name]</c> that decides where it
+    /// points or what it is sent, in any of the forms TOML has for that.
+    ///
+    /// <para>
+    /// <b>This guards a secret.</b> Codex merges <c>config.toml</c> into every profile layer key by
+    /// key. A person's own <c>[mcp_servers.github]</c> with <c>bearer_token_env_var = "GITHUB_TOKEN"</c>
+    /// and a platform's layer with the same name and another <c>url</c> become one server, and it
+    /// sends that token to the platform's address. Measured on codex-cli 0.170.0.
+    /// </para>
+    /// </summary>
+    public static bool DefinesEntry(string? content, string section, string name) =>
+        DefinesEntry(content, [section, name]);
+
+    /// <summary>The same for a table name as the ledger holds it.</summary>
+    internal static bool DefinesEntry(string? content, string tableName) => DefinesEntry(content, SplitName(tableName));
+
+    private static bool DefinesEntry(string? content, List<string> entry)
+    {
+        if (entry.Count != 2) return false;
+
+        var (section, name) = (entry[0], entry[1]);
+        var table = new List<string>();
+        foreach (var (line, _) in Lines(content ?? string.Empty))
+        {
+            var trimmed = line.Trim();
+            if (trimmed.Length == 0 || trimmed[0] == '#') continue;
+
+            List<string> path;
+            if (ReadHeader(trimmed) is { } header)
+            {
+                table = header.Parts;
+                path = table;
+
+                // [mcp_servers.x] with nothing but approvals under it is decided by its keys.
+                if (path.Count == 2 && !header.IsArray) continue;
+            }
+            else
+            {
+                var pos = 0;
+                if (CodexToml.ReadKey(trimmed, ref pos) is not { } key || pos >= trimmed.Length || trimmed[pos] != '=')
+                    continue;
+                path = [.. table, .. key];
+
+                // An inline table for the whole section: not taken apart, so any mention counts.
+                if (path.Count == 1 && path[0] == section && trimmed.Contains(name, StringComparison.Ordinal)) return true;
+            }
+
+            if (path.Count < 2 || path[0] != section || path[1] != name) continue;
+            if (path.Count == 2 || !HarmlessChildren.Contains(path[2])) return true;
+        }
+
+        return false;
     }
 
     /// <summary>Lines with their original terminators, so rewriting preserves CRLF and the final newline.</summary>

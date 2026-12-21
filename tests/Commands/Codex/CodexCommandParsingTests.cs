@@ -57,6 +57,34 @@ public class CodexCommandParsingTests
     }
 
     [Fact]
+    public void Open_PassesOnWhatFollowsTheDashes()
+    {
+        CaptureOpenCommand.Raw = null;
+        var app = new CommandApp();
+        app.Configure(config => config.AddBranch<CodexBranchSettings>("codex", codex => codex.AddCommand<CaptureOpenCommand>("open")));
+
+        app.Run(["codex", "open", "example-a", "--trust", "gateway.test", "--", "exec", "--json", "Say hello"]).Should().Be(0);
+
+        CaptureOpenCommand.Raw.Should().Equal("exec", "--json", "Say hello");
+        CaptureOpenCommand.Settings!.Profile.Should().Be("example-a");
+        CaptureOpenCommand.Settings.Trust.Should().Equal("gateway.test");
+    }
+
+    private sealed class CaptureOpenCommand : Command<CodexOpenCommand.Settings>
+    {
+        public static IReadOnlyList<string>? Raw { get; set; }
+        public static CodexOpenCommand.Settings? Settings { get; set; }
+
+        public override int Execute(CommandContext context, CodexOpenCommand.Settings settings)
+        {
+            Raw = context.Remaining.Raw.ToList();
+            Settings = settings;
+
+            return 0;
+        }
+    }
+
+    [Fact]
     public void BuildCodexCommandLine_DisablesFoundryIncompatibleFeatureGroups()
     {
         var commandLine = CodexCommand.BuildCodexCommandLine(

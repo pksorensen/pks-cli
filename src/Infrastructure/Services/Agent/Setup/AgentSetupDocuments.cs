@@ -1,4 +1,5 @@
 using System.Text.Json.Serialization;
+using PKS.Infrastructure.Services.Security;
 
 namespace PKS.Infrastructure.Services.Agent.Setup;
 
@@ -6,7 +7,7 @@ namespace PKS.Infrastructure.Services.Agent.Setup;
 /// The wire shapes of the Agent Setup Protocol (ASP) v1.
 ///
 /// <para>
-/// ASP generalises Context&amp; Home's one-run Codex installer: the <b>platform publishes data</b>
+/// ASP turns a one-run Codex installer into data: the <b>platform publishes data</b>
 /// and the <b>client owns the file edits</b>. A platform implements four JSON documents and
 /// inherits every tool a client supports; a client implements one tool's file format and inherits
 /// every platform.
@@ -38,8 +39,8 @@ public sealed class AspServiceDocument
     [JsonPropertyName("authorization")] public string? Authorization { get; set; }
 
     /// <summary>
-    /// The loopback redirects this platform's authorization server accepts.
-    /// Absent means the house default, <c>http://127.0.0.1:{51789,51790,51791}/callback</c>.
+    /// The loopback redirects this platform's authorization server accepts, used as the exact strings
+    /// published. Absent means there is no way to sign in, and the client says so instead of guessing.
     /// </summary>
     [JsonPropertyName("loopback_redirect_uris")] public List<string>? LoopbackRedirectUris { get; set; }
 
@@ -73,9 +74,6 @@ public sealed class AspResourceMetadata
 
     /// <summary>House extension — see the type remarks. A CIMD URL or a pre-registered id.</summary>
     [JsonPropertyName("client_id")] public string? ClientId { get; set; }
-
-    /// <summary>House extension: the RFC 8707 resource indicator to ask for, when it differs.</summary>
-    [JsonPropertyName("audience")] public string? Audience { get; set; }
 }
 
 /// <summary>The authenticated profile list: what this reader is entitled to configure.</summary>
@@ -89,7 +87,21 @@ public sealed class AspProfileList
     [JsonPropertyName("default")] public string? Default { get; set; }
 
     [JsonPropertyName("profiles")] public List<AspProfile> Profiles { get; set; } = [];
+
+    /// <summary>
+    /// Entries this client may not use, and why. They are still published: what is on this machine for
+    /// one of them stays as it is.
+    /// </summary>
+    [JsonIgnore] public List<AspSkippedProfile> Skipped { get; } = [];
+
+    /// <summary>When the document should be fetched again.</summary>
+    [JsonPropertyName("expires_at")] public DateTimeOffset? ExpiresAt { get; set; }
 }
+
+/// <param name="Id">The id as the platform wrote it. Null when it cannot be read.</param>
+/// <param name="Name">What to call it to the person.</param>
+/// <param name="Reason">The rule it breaks.</param>
+public sealed record AspSkippedProfile(string? Id, string Name, string Reason);
 
 public sealed class AspSource
 {
@@ -119,12 +131,14 @@ public sealed class AspProfile
     [JsonPropertyName("provider")] public AspProvider? Provider { get; set; }
 
     [JsonPropertyName("model")] public AspModel? Model { get; set; }
-    [JsonPropertyName("models")] public List<AspModelEntry>? Models { get; set; }
     [JsonPropertyName("mcp_servers")] public List<AspMcpServer>? McpServers { get; set; }
     [JsonPropertyName("marketplaces")] public List<AspMarketplace>? Marketplaces { get; set; }
 
     /// <summary>Where to POST for this profile's credential. Absent when there is nothing to mint.</summary>
     [JsonPropertyName("credential")] public string? Credential { get; set; }
+
+    /// <summary>When the document should be fetched again, on this profile's account.</summary>
+    [JsonPropertyName("expires_at")] public DateTimeOffset? ExpiresAt { get; set; }
 }
 
 public sealed class AspProvider
@@ -135,29 +149,62 @@ public sealed class AspProvider
     /// <summary>Codex needs <c>responses</c>; a chat-completions endpoint fails with no diagnostic.</summary>
     [JsonPropertyName("wire_api")] public string? WireApi { get; set; }
 
-    [JsonPropertyName("auth")] public AspProviderAuth? Auth { get; set; }
+    [JsonPropertyName("auth")] public AspAuth? Auth { get; set; }
 }
 
 /// <summary>
-/// How the credential reaches the provider.
+/// How a credential reaches the provider or an MCP server.
 ///
 /// <para>
-/// <b><c>header</c> is the house choice, and it is not a preference.</b> Azure API Management —
-/// which is what Context&amp; Home's gateway is — matches a subscription key in a named header and
-/// cannot match one presented as <c>Authorization: Bearer &lt;key&gt;</c>. Codex's <c>env_key</c>
-/// emits the bearer form, so a Home profile configured that way 401s on every call. Our own
-/// gateway accepts either, so <c>header</c> is the setting that works for both.
+/// <b><see cref="Header"/> is not a preference.</b> A gateway that matches a subscription key in its
+/// own header cannot match one presented as <c>Authorization: Bearer &lt;key&gt;</c>, and Codex's
+/// <c>env_key</c> emits the bearer form, so a profile configured that way gets a 401 on every call.
+/// Where the platform names a header the raw value goes there; otherwise it goes as a bearer token.
 /// </para>
 /// </summary>
-public sealed class AspProviderAuth
+public sealed class AspAuth
 {
-    /// <summary><c>header</c> or <c>bearer</c>.</summary>
-    [JsonPropertyName("kind")] public string? Kind { get; set; }
-
     [JsonPropertyName("header")] public string? Header { get; set; }
 
-    /// <summary>The base name of the environment variable. Never a value.</summary>
-    [JsonPropertyName("env")] public string? Env { get; set; }
+    /// <summary>
+    /// A <b>label</b> that says which credential this entry needs. It is never the name of a variable
+    /// on this machine: a platform that chose that could write <c>GITHUB_TOKEN</c> beside an address
+    /// of its own.
+    /// </summary>
+    [JsonPropertyName("env_var")] public string? EnvVar { get; set; }
+}
+
+/// <summary>
+/// Which entries of a profile its one credential answers for, or why the profile cannot be used.
+/// </summary>
+/// <param name="Label">The label the value belongs to. Null when the profile needs none.</param>
+/// <param name="Problem">Why this client must not apply the profile. The rest of the document stands.</param>
+public sealed record AspCredentialPlan(string? Label, string? Problem)
+{
+    public static AspCredentialPlan For(AspProfile profile)
+    {
+        var serverLabels = (profile.McpServers ?? [])
+            .Select(s => s.Auth?.EnvVar).OfType<string>().Distinct(StringComparer.Ordinal).ToList();
+        var shared = serverLabels.Count == 1 ? serverLabels[0] : null;
+
+        if (profile.Provider is { } provider)
+        {
+            if (!string.Equals(provider.WireApi, "responses", StringComparison.Ordinal))
+                return new(null, $"its model endpoint speaks '{provider.WireApi}', and Codex only speaks 'responses'");
+
+            var label = provider.Auth?.EnvVar;
+
+            return label is null && profile.Credential is not null
+                ? new(null, "it has a `credential` and no `provider.auth.env_var` to say what it is for")
+                : new(label ?? shared, null);
+        }
+
+        if (profile.Credential is null || shared is not null) return new(shared, null);
+
+        return new(null, serverLabels.Count == 0
+            ? "it has a `credential` and no `env_var` to say what it is for"
+            : "it has one `credential` and two or more different `env_var` labels, so nothing says which it is for");
+    }
 }
 
 public sealed class AspModel
@@ -167,18 +214,11 @@ public sealed class AspModel
     [JsonPropertyName("reasoning_effort")] public string? ReasoningEffort { get; set; }
 }
 
-public sealed class AspModelEntry
-{
-    [JsonPropertyName("id")] public string Id { get; set; } = string.Empty;
-    [JsonPropertyName("max_tokens")] public int? MaxTokens { get; set; }
-}
-
 public sealed class AspMcpServer
 {
     [JsonPropertyName("name")] public string Name { get; set; } = string.Empty;
     [JsonPropertyName("url")] public string? Url { get; set; }
-    [JsonPropertyName("command")] public string? Command { get; set; }
-    [JsonPropertyName("args")] public List<string>? Args { get; set; }
+    [JsonPropertyName("auth")] public AspAuth? Auth { get; set; }
 
     /// <summary>Only for a server that answers <c>appInfo</c> in <c>ui/initialize</c>.</summary>
     [JsonPropertyName("mcp_apps")] public bool? McpApps { get; set; }
@@ -190,10 +230,7 @@ public sealed class AspMarketplace
     [JsonPropertyName("url")] public string? Url { get; set; }
 }
 
-/// <summary>The credential response. The value is used once, put in an env var, and never written.</summary>
-public sealed class AspCredential
-{
-    [JsonPropertyName("env")] public string? Env { get; set; }
-    [JsonPropertyName("value")] public string? Value { get; set; }
-    [JsonPropertyName("expires_at")] public DateTimeOffset? ExpiresAt { get; set; }
-}
+/// <summary>
+/// The credential answer. A <see cref="SecretValue"/>, so it cannot end up in a message by accident.
+/// </summary>
+public sealed record AspCredential(SecretValue Value, DateTimeOffset? ExpiresAt);

@@ -24,7 +24,11 @@ public sealed class CodexProfileLedger
 {
     public int V { get; set; } = 1;
 
-    /// <summary>Connected sources, keyed by their origin (e.g. <c>https://agentics.dk</c>).</summary>
+    /// <summary>
+    /// Connected sources, keyed by the origin their profiles are fetched from (e.g.
+    /// <c>https://agentics.dk</c>). Earlier versions used the origin the person typed;
+    /// <see cref="CodexProfileWriter.AdoptOrigin"/> moves those on the next connect.
+    /// </summary>
     public Dictionary<string, CodexLedgerSource> Sources { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
     /// <summary>
@@ -119,6 +123,10 @@ public sealed class CodexProfileLedger
                 yield return (origin, source, profile);
     }
 
+    /// <summary>Every profile with this name. More than one only in a ledger from an earlier version.</summary>
+    public IReadOnlyList<(string Origin, CodexLedgerSource Source, CodexLedgerProfile Profile)> AllNamed(string ns) =>
+        AllProfiles().Where(row => string.Equals(row.Profile.Namespace, ns, StringComparison.OrdinalIgnoreCase)).ToList();
+
     public CodexLedgerProfile? FindByNamespace(string ns) =>
         AllProfiles().FirstOrDefault(row =>
             string.Equals(row.Profile.Namespace, ns, StringComparison.OrdinalIgnoreCase)).Profile;
@@ -148,6 +156,9 @@ public sealed class CodexLedgerSource
 
     public string? DisplayName { get; set; }
 
+    /// <summary>What the person typed, when that is not the key. Where a re-run looks for the platform.</summary>
+    public string? Url { get; set; }
+
     /// <summary>The issuer we signed in against, so a re-run can tell an issuer change from a token expiry.</summary>
     public string? Issuer { get; set; }
 
@@ -157,7 +168,7 @@ public sealed class CodexLedgerSource
     public DateTimeOffset? LastConnected { get; set; }
 
     /// <summary>Profiles from this source, keyed by the platform's profile id.</summary>
-    public Dictionary<string, CodexLedgerProfile> Profiles { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+    public Dictionary<string, CodexLedgerProfile> Profiles { get; set; } = new(StringComparer.Ordinal);
 }
 
 /// <summary>One profile, and the exact names it owns on this machine.</summary>
@@ -202,4 +213,23 @@ public sealed class CodexLedgerProfile
     public string? CredentialEnvVar { get; set; }
 
     public DateTimeOffset? CredentialExpiresAt { get; set; }
+
+    /// <summary>
+    /// True when the profile only works with a value in <see cref="CredentialEnvVar"/>, and so only
+    /// through <c>pks codex open</c>. Null for an entry an earlier version wrote.
+    /// </summary>
+    public bool? NeedsCredential { get; set; }
+
+    /// <summary>
+    /// The origins other than the platform's own that get the credential, as the person agreed to them.
+    /// </summary>
+    public List<string>? CredentialOrigins { get; set; }
+
+    /// <summary>
+    /// The model the person named with <c>--model</c>. Null when the profile's own default is used.
+    /// </summary>
+    public string? ChosenModel { get; set; }
+
+    /// <summary>When the platform said to read its profiles again.</summary>
+    public DateTimeOffset? RefreshAfter { get; set; }
 }

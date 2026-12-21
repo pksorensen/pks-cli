@@ -51,7 +51,10 @@ public sealed class OidcDiscovery(HttpClient http) : IOidcDiscovery
             string.IsNullOrEmpty(doc.Issuer) ? b : doc.Issuer,
             doc.TokenEndpoint,
             doc.DeviceAuthorizationEndpoint,
-            doc.AuthorizationEndpoint);
+            doc.AuthorizationEndpoint)
+        {
+            SendsIssuer = doc.SendsIssuer.ValueKind == JsonValueKind.True,
+        };
     }
 
     private async Task<T?> GetJsonAsync<T>(string url, CancellationToken ct) where T : class
@@ -60,11 +63,11 @@ public sealed class OidcDiscovery(HttpClient http) : IOidcDiscovery
         {
             using var resp = await http.GetAsync(url, ct);
             if (!resp.IsSuccessStatusCode) return null;
-            var body = await resp.Content.ReadAsStringAsync(ct);
+            var body = await JsonBody.ReadAsync(resp.Content, ct);
 
             return JsonSerializer.Deserialize<T>(body, Json);
         }
-        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException)
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException or JsonException or InvalidOperationException)
         {
             // Discovery is an optimisation. A receiver that does not answer, or
             // answers with something unparseable, falls back to the documented
@@ -90,5 +93,8 @@ public sealed class OidcDiscovery(HttpClient http) : IOidcDiscovery
         [JsonPropertyName("token_endpoint")] public string? TokenEndpoint { get; set; }
         [JsonPropertyName("device_authorization_endpoint")] public string? DeviceAuthorizationEndpoint { get; set; }
         [JsonPropertyName("authorization_endpoint")] public string? AuthorizationEndpoint { get; set; }
+
+        // Not a bool: a server that writes "true" would otherwise have no readable metadata at all.
+        [JsonPropertyName("authorization_response_iss_parameter_supported")] public JsonElement SendsIssuer { get; set; }
     }
 }

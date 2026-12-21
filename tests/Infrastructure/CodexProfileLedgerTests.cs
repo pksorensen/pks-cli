@@ -10,7 +10,9 @@ namespace PKS.CLI.Tests.Infrastructure;
 /// the reader's only recourse is to connect again — so these guard the round trip itself.
 /// </summary>
 [Trait(TestTraits.Category, TestCategories.Unit)]
+[Trait(TestTraits.Category, "Core")]
 [Trait(TestTraits.Speed, TestSpeed.Fast)]
+[Collection("CodexHome")]
 public sealed class CodexProfileLedgerTests
 {
     [Fact]
