@@ -36,6 +36,10 @@ public sealed class AippSettings : CommandSettings
     [DefaultValue(47831)]
     public int Port { get; set; } = 47831;
 
+    [CommandOption("--meetings <FOLDER>")]
+    [Description("A project folder with meetings. The app gets the tools of meeting-tracker for it, at /mcp")]
+    public string? Meetings { get; set; }
+
     [CommandOption("--login")]
     [Description("Sign in again instead of using the sign-in from last time")]
     public bool ForceLogin { get; set; }
@@ -84,6 +88,8 @@ public sealed class AippCommand(IAippConnector connector, IAnsiConsole console) 
         // Before the browser opens: nobody wants to sign in and then hear about a file name.
         var app = settings.App is { Length: > 0 } file ? Path.GetFullPath(file) : null;
         if (app is not null && !File.Exists(app)) return Fail($"There is no file {app}.");
+        if (settings.Meetings is { Length: > 0 } && app is null) return Fail("--meetings is for an app. Name its HTML file with --app.");
+        if (settings.Meetings is { Length: > 0 } && !Directory.Exists(settings.Meetings)) return Fail($"There is no folder {settings.Meetings}.");
         if (settings.Port is < 1 or > 65535) return Fail($"{settings.Port} is not a port.");
         if (!IsFree(settings.Port)) return Fail($"Port {settings.Port} is in use, perhaps by another pks aipp. Choose one with --port.");
 
@@ -107,13 +113,17 @@ public sealed class AippCommand(IAippConnector connector, IAnsiConsole console) 
 
         if (!ConfirmGateway(upstream, project, settings.Trust)) return 1;
 
-        await using var server = new LocalAippServer(upstream, project, new LocalAippOptions(settings.Port, app, Show, settings.Alias));
+        await using var tools = settings.Meetings is { Length: > 0 } meetings
+            ? await McpRelay.StartAsync(MeetingTracker(), ["mcp", "--root", Path.GetFullPath(meetings)], MeetingEnvironment(settings.Port), ct)
+            : null;
+        await using var server = new LocalAippServer(upstream, project, new LocalAippOptions(settings.Port, app, Show, settings.Alias, tools));
         await server.StartAsync(ct);
 
         console.WriteLine();
         console.MarkupLine($"[green]Ready.[/] Calls are paid by [bold]{Markup.Escape(project.DisplayName)}[/]{(project.Group is null ? "" : $" [dim]({Markup.Escape(project.Group)})[/]")}");
         if (app is not null) console.MarkupLine($"  App        [bold]{server.Address}/[/] [dim]({Markup.Escape(Path.GetFileName(app))})[/]");
         console.MarkupLine($"  Endpoint   [bold]{server.Address}/openai/v1[/] [dim](no key)[/]");
+        if (tools is not null) console.MarkupLine($"  Tools      [bold]{server.Address}/mcp[/] [dim]({Markup.Escape(tools.Name)}, for the app only)[/]");
         console.MarkupLine($"  Models     {Markup.Escape(string.Join(", ", project.Models))}");
         if (project.DefaultModel is { } standard) console.MarkupLine($"  Default    {Markup.Escape(standard)} [dim](the model name \"default\")[/]");
         console.MarkupLine("[dim]Every program on this machine can use it while it runs. Stop with Ctrl+C.[/]");
@@ -121,6 +131,30 @@ public sealed class AippCommand(IAippConnector connector, IAnsiConsole console) 
         await server.WaitForShutdownAsync(ct);
 
         return 0;
+    }
+
+    /// <summary>On the PATH, or where its installer puts it: the PATH of a program that is already running is old.</summary>
+    private static string MeetingTracker()
+    {
+        var name = OperatingSystem.IsWindows() ? "meeting-tracker.exe" : "meeting-tracker";
+        var home = OperatingSystem.IsWindows()
+            ? Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), "Agentics", "bin")
+            : Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ".local", "bin");
+
+        return (Environment.GetEnvironmentVariable("PATH") ?? "").Split(Path.PathSeparator, StringSplitOptions.RemoveEmptyEntries).Append(home)
+            .Select(d => Path.Combine(d.Trim('"'), name)).FirstOrDefault(File.Exists)
+            ?? throw new AippException("meeting-tracker is not installed on this computer. See https://agentics.dk/tools/meeting-tracker");
+    }
+
+    /// <summary>So that it transcribes with this pks and the person's own platform, on whatever port this is.</summary>
+    private static Dictionary<string, string> MeetingEnvironment(int port)
+    {
+        var environment = new Dictionary<string, string> { ["MEETING_TRACKER_AIPP"] = $"http://127.0.0.1:{port}" };
+        // Not when it runs as "dotnet pks-cli.dll": then the program is dotnet, which is not enough to start it.
+        if (Environment.ProcessPath is { } me && !Path.GetFileNameWithoutExtension(me).Equals("dotnet", StringComparison.OrdinalIgnoreCase))
+            environment["MEETING_TRACKER_PKS"] = me;
+
+        return environment;
     }
 
     /// <summary>

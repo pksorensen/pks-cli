@@ -15,8 +15,9 @@ namespace PKS.Infrastructure.Services.Aipp;
 
 /// <param name="AppPath">One HTML file, served at <c>/</c>. Read again on each load, so an edit shows after a refresh.</param>
 /// <param name="Alias">One more model name that means the default, for an app that was written with a name of its own.</param>
+/// <param name="Tools">An MCP server on this machine that the app may use at <c>/mcp</c>.</param>
 /// <param name="OnCall">Told about each model call: path, model, status and time. Never what was said.</param>
-public sealed record LocalAippOptions(int Port, string? AppPath = null, Action<LocalAippCall>? OnCall = null, string? Alias = null);
+public sealed record LocalAippOptions(int Port, string? AppPath = null, Action<LocalAippCall>? OnCall = null, string? Alias = null, McpRelay? Tools = null);
 
 public sealed record LocalAippCall(string Path, string? Model, int Status, TimeSpan Elapsed);
 
@@ -39,6 +40,7 @@ public sealed class LocalAippServer : IAsyncDisposable
 
     private const long LargestBody = 64L * 1024 * 1024;
     private static readonly string[] Operations = ["chat/completions", "responses"];
+    private const string Transcriptions = "audio/transcriptions";
     private static readonly string[] AnswerHeaders = ["Retry-After", "x-request-id", "apim-request-id"];
 
     private readonly IAippUpstream _upstream;
@@ -103,10 +105,12 @@ public sealed class LocalAippServer : IAsyncDisposable
         var isGet = HttpMethods.IsGet(ctx.Request.Method);
         if (isGet && path == "/") await AppAsync(ctx);
         else if (isGet && path == "/.well-known/ai-platform") await JsonAsync(ctx, Discovery());
+        else if (path == "/mcp" && _options.Tools is { } tools) await ToolsAsync(ctx, tools);
         else if (Operation(path) is { } operation)
         {
             if (isGet && operation == "models") await JsonAsync(ctx, Models());
             else if (HttpMethods.IsPost(ctx.Request.Method) && Operations.Contains(operation)) await RelayAsync(ctx, operation);
+            else if (HttpMethods.IsPost(ctx.Request.Method) && operation == Transcriptions) await RelayAsync(ctx, operation);
             else await ErrorAsync(ctx, 404, "not_found", $"There is no {ctx.Request.Method} {path} here.");
         }
         else await ErrorAsync(ctx, 404, "not_found", $"There is no {ctx.Request.Method} {path} here.");
@@ -213,7 +217,7 @@ public sealed class LocalAippServer : IAsyncDisposable
         string? model = null;
         try
         {
-            var (body, name, problem) = await ReadBodyAsync(ctx.Request, ctx.RequestAborted);
+            var (body, name, problem) = operation == Transcriptions ? await ReadAudioAsync(ctx.Request, ctx.RequestAborted) : await ReadBodyAsync(ctx.Request, ctx.RequestAborted);
             model = name;
             if (body is null)
             {
@@ -276,11 +280,95 @@ public sealed class LocalAippServer : IAsyncDisposable
         }
     }
 
+    /// <summary>
+    /// A form with sound in it goes on byte for byte. The model has to be named, and to be one of the project's:
+    /// the default is a model for text.
+    /// </summary>
+    private async Task<(byte[]? Body, string? Model, string? Problem)> ReadAudioAsync(HttpRequest request, CancellationToken ct)
+    {
+        try
+        {
+            using var buffer = new MemoryStream();
+            await request.Body.CopyToAsync(buffer, ct);
+            request.Body = new MemoryStream(buffer.ToArray());
+            if (!request.HasFormContentType) return (null, null, "Send the sound as multipart/form-data.");
+
+            var names = (await request.ReadFormAsync(ct))["model"];
+            if (names.Count != 1 || _project.Models.FirstOrDefault(m => m == names[0]) is not { } model)
+                return (null, null, $"Name one of the project's models that transcribe. It has {string.Join(", ", _project.Models)}.");
+
+            return (buffer.ToArray(), model, null);
+        }
+        catch (Exception ex) when (ex is InvalidDataException or BadHttpRequestException)
+        {
+            return (null, null, "I cannot read the form.");
+        }
+    }
+
+    // ---- the tools ----
+
+    /// <summary>
+    /// MCP over HTTP, without a session: one message in, one answer out. Only for the app served from here.
+    /// Other programs can start the MCP server themselves.
+    /// </summary>
+    private async Task ToolsAsync(HttpContext ctx, McpRelay tools)
+    {
+        if (!HttpMethods.IsPost(ctx.Request.Method))
+        {
+            ctx.Response.Headers.Allow = "POST";
+            await ErrorAsync(ctx, 405, "method_not_allowed", "Send a POST. There is no stream to listen to here.");
+
+            return;
+        }
+
+        if (ctx.Request.Headers.Origin.Count == 0)
+        {
+            await ErrorAsync(ctx, 403, "forbidden", "Only the app served from here may use the tools.");
+
+            return;
+        }
+
+        var watch = Stopwatch.StartNew();
+        string? tool = null;
+        try
+        {
+            using var reader = new StreamReader(ctx.Request.Body, Encoding.UTF8);
+            if (!ctx.Request.HasJsonContentType() || JsonNode.Parse(await reader.ReadToEndAsync(ctx.RequestAborted)) is not JsonObject message)
+            {
+                await ErrorAsync(ctx, 400, "invalid_request", "Send one JSON-RPC message as application/json.");
+
+                return;
+            }
+
+            tool = message["params"] is JsonObject p && p["name"] is JsonValue v && v.TryGetValue<string>(out var name) && name.Length <= 128 ? name : null;
+            if (await tools.AnswerAsync(message, ctx.RequestAborted) is { } answer) await JsonAsync(ctx, answer);
+            else ctx.Response.StatusCode = 202;
+        }
+        catch (OperationCanceledException) when (ctx.RequestAborted.IsCancellationRequested)
+        {
+            // The app stopped listening.
+        }
+        catch (Exception ex) when (ex is JsonException or ArgumentException or InvalidOperationException && ex is not AippException)
+        {
+            await ErrorAsync(ctx, 400, "invalid_request", "I cannot read the body as a JSON-RPC message.");
+        }
+        catch (Exception ex) when (ex is AippException or IOException)
+        {
+            await ErrorAsync(ctx, 502, "tools_unavailable", ex is AippException ? ex.Message : "The program behind the tools has stopped.");
+        }
+        finally
+        {
+            if (tool is not null) _options.OnCall?.Invoke(new LocalAippCall("mcp", tool, ctx.Response.StatusCode, watch.Elapsed));
+        }
+    }
+
     /// <summary>Only the body and what kind of answer is wanted. No header of the caller's goes on, a key least of all.</summary>
     private async Task<HttpResponseMessage> SendAsync(string operation, byte[] body, SecretValue key, HttpContext ctx)
     {
         using var request = new HttpRequestMessage(HttpMethod.Post, $"{_project.BaseUrl}/{operation}") { Content = new ByteArrayContent(body) };
-        request.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+        request.Content.Headers.ContentType = operation == Transcriptions
+            ? MediaTypeHeaderValue.Parse(ctx.Request.ContentType!)
+            : new MediaTypeHeaderValue("application/json");
         if (ctx.Request.Headers.Accept.ToString() is { Length: > 0 } accept) request.Headers.TryAddWithoutValidation("Accept", accept);
         if (_project.KeyHeader is { } header) request.Headers.TryAddWithoutValidation(header, key.Reveal());
         else request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", key.Reveal());
