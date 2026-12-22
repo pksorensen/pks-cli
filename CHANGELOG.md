@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.40.0](https://github.com/pksorensen/pks-cli/compare/v7.39.0...v7.40.0) (2026-12-22)
+
+
+### Features
+
+* **aipp:** an app served by pks aipp can use a project's meetings, and transcribe ([3956eb0](https://github.com/pksorensen/pks-cli/commit/3956eb0ce4962ee7a32d9ab5084f446c2eaa1d29))
+
 ## [7.39.0](https://github.com/pksorensen/pks-cli/compare/v7.38.0...v7.39.0) (2026-12-21)
 
 
