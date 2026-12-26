@@ -63,7 +63,8 @@ public static class ThreadLaneMode
             {
                 AllowAutoRedirect = false,
                 PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            }) { Timeout = Timeout.InfiniteTimeSpan };
+            })
+            { Timeout = Timeout.InfiniteTimeSpan };
 
             Log($"thread lane {state.Host.HostId}, state in {root}");
             var lane = new ThreadLane(

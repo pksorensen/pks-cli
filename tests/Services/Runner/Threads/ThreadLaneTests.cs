@@ -170,9 +170,15 @@ public class ThreadLaneTests
         using var f = new ThreadLaneFixture();
         f.Platform.GrantSpec = new JsonObject
         {
-            ["workspaceKey"] = "main", ["permissionPolicy"] = "auto", ["agentSessionId"] = "s-1", ["model"] = "m", ["effort"] = "low",
+            ["workspaceKey"] = "main",
+            ["permissionPolicy"] = "auto",
+            ["agentSessionId"] = "s-1",
+            ["model"] = "m",
+            ["effort"] = "low",
             // Nothing the platform adds here may reach the worker.
-            ["folder"] = "/etc", ["stateDir"] = "/etc", ["binary"] = "/bin/evil",
+            ["folder"] = "/etc",
+            ["stateDir"] = "/etc",
+            ["binary"] = "/bin/evil",
         };
         var lane = f.Start();
         f.Platform.Queue("a", "poul/one", f.HostId, Thread(1), generation: 7);
@@ -183,9 +189,18 @@ public class ThreadLaneTests
         var spec = JsonDocument.Parse(f.Read("spec", 1, 7)).RootElement.EnumerateObject().ToDictionary(p => p.Name, p => p.Value.ToString());
         spec.Should().BeEquivalentTo(new Dictionary<string, string>
         {
-            ["server"] = f.Platform.Url, ["token"] = FakeThreadPlatform.ThreadToken, ["threadId"] = Thread(1), ["generation"] = "7",
-            ["folder"] = f.Workspace, ["agentKind"] = "fake", ["agentSessionId"] = "s-1", ["model"] = "m", ["effort"] = "low",
-            ["permissionPolicy"] = "auto", ["stateDir"] = f.StateDir, ["policyFile"] = f.PolicyFile,
+            ["server"] = f.Platform.Url,
+            ["token"] = FakeThreadPlatform.ThreadToken,
+            ["threadId"] = Thread(1),
+            ["generation"] = "7",
+            ["folder"] = f.Workspace,
+            ["agentKind"] = "fake",
+            ["agentSessionId"] = "s-1",
+            ["model"] = "m",
+            ["effort"] = "low",
+            ["permissionPolicy"] = "auto",
+            ["stateDir"] = f.StateDir,
+            ["policyFile"] = f.PolicyFile,
         });
 
         f.Read("cmdline", 1, 7).Should().NotContain(FakeThreadPlatform.ThreadToken);
