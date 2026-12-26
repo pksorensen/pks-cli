@@ -34,6 +34,14 @@ internal sealed class FakeThreadPlatform : IDisposable
     /// <summary>Lets a test answer a call itself: return a status, or null for the normal answer.</summary>
     public Func<Call, int?> Intercept { get; set; } = _ => null;
 
+    public const string Creator = "user-1";
+
+    /// <summary>Who the grant says the thread belongs to.</summary>
+    public string? CreatedBy { get; set; } = Creator;
+
+    /// <summary>The secret each host was first reported with.</summary>
+    private readonly Dictionary<string, string> _hostSecrets = new();
+
     /// <summary>What a wake-grant says about where and how to run.</summary>
     public JsonObject GrantSpec { get; set; } = new() { ["workspaceKey"] = "main", ["permissionPolicy"] = "ask" };
 
@@ -119,6 +127,10 @@ internal sealed class FakeThreadPlatform : IDisposable
             switch (rest)
             {
                 case "threads/hosts":
+                    var secret = (string?)body["hostSecret"];
+                    if (secret is not { Length: >= 32 }) return (400, new JsonObject { ["error"] = "hostSecret is missing or invalid" });
+                    if (!_hostSecrets.TryAdd((string)body["hostId"]!, secret) && _hostSecrets[(string)body["hostId"]!] != secret)
+                        return (409, new JsonObject { ["error"] = "this host id belongs to another machine" });
                     return (200, new JsonObject());
                 case "runners/jobs":
                     // Like the real one: only needs a job declares are matched, and the type is not looked at.
@@ -142,7 +154,12 @@ internal sealed class FakeThreadPlatform : IDisposable
                     return (200, new JsonObject { ["runId"] = $"run-{wanted.Id}" });
             }
             if (rest.EndsWith("/wake-grant"))
-                return (200, new JsonObject { ["token"] = ThreadToken, ["spec"] = GrantSpec.DeepClone() });
+            {
+                if (!_hostSecrets.ContainsValue((string?)body["hostSecret"] ?? "")) return (404, new JsonObject { ["error"] = "not found" });
+                var spec = GrantSpec.DeepClone().AsObject();
+                spec["createdBy"] = CreatedBy;
+                return (200, new JsonObject { ["token"] = ThreadToken, ["spec"] = spec });
+            }
             if (call.Method == "PATCH" && parts[5] == "runs")
             {
                 var job = _jobs.Single(j => j.Id == parts[8]);

@@ -35,6 +35,10 @@ public sealed class ThreadLanePolicy
     /// <summary>Allowed <c>owner/project</c> pairs.</summary>
     public List<string> Projects { get; set; } = new();
 
+    /// <summary>User ids on the platform whose threads may run here. Everybody else is refused, also
+    /// when the list is empty: an agent can do what the user who runs the lane can do.</summary>
+    public List<string> People { get; set; } = new();
+
     /// <summary>Workspace key to folder.</summary>
     public Dictionary<string, ThreadLaneWorkspace> Workspaces { get; set; } = new();
 
@@ -74,8 +78,10 @@ public sealed class ThreadLanePolicy
 
     private string? Validate()
     {
-        if (Projects is null || Workspaces is null || Agents is null)
-            return "projects, workspaces and agents must not be null";
+        if (Projects is null || People is null || Workspaces is null || Agents is null)
+            return "projects, people, workspaces and agents must not be null";
+        if (People.Any(string.IsNullOrWhiteSpace))
+            return "people must not hold an empty id";
         if (AwakeLimit < 0)
             return "awakeLimit must not be negative";
         foreach (var project in Projects)
@@ -96,6 +102,15 @@ public sealed class ThreadLanePolicy
 
     public bool AllowsProject(string owner, string project) =>
         Projects.Contains($"{owner}/{project}", StringComparer.OrdinalIgnoreCase);
+
+    /// <summary>Null when this person's threads may run here, otherwise the reason.</summary>
+    public string? RefusePerson(string? id)
+    {
+        if (id is not null && People.Contains(id, StringComparer.Ordinal)) return null;
+        return ThreadLaneNames.IsSlug(id)
+            ? $"the thread belongs to user '{id}', who is not under \"people\" in the policy file"
+            : "the platform did not say whose thread it is";
+    }
 
     public bool AllowsAgent(string kind) => Agents.Contains(kind, StringComparer.Ordinal);
 

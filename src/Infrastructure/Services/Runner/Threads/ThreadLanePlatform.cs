@@ -20,6 +20,7 @@ public sealed record QueuedWake(
 /// <summary>The platform's answer to a wake-grant.</summary>
 public sealed record WakeGrant(
     string Token,
+    string? CreatedBy,
     string? WorkspaceKey,
     string? AgentKind,
     string? AgentSessionId,
@@ -33,6 +34,7 @@ public sealed record HostWorkspace(string Key, string Label);
 
 public sealed record HostReport(
     string HostId,
+    string HostSecret,
     string Name,
     IReadOnlyList<HostWorkspace> Workspaces,
     IReadOnlyList<HostAgent> Agents,
@@ -141,16 +143,17 @@ public sealed class ThreadLanePlatform(HttpClient http)
         }
     }
 
-    public async Task<WakeGrant> GrantAsync(AgenticsRunnerRegistration registration, ThreadWakeRecord wake, CancellationToken ct)
+    public async Task<WakeGrant> GrantAsync(AgenticsRunnerRegistration registration, ThreadWakeRecord wake, string hostSecret, CancellationToken ct)
     {
         var body = await SendAsync(HttpMethod.Post, $"{Base(registration)}/threads/{wake.ThreadId}/wake-grant",
-            registration.Token, new { jobId = wake.JobId, generation = wake.Generation }, ct);
+            registration.Token, new { jobId = wake.JobId, generation = wake.Generation, hostSecret }, ct);
         var spec = Get(body, "spec") ?? body;
         if ((Text(spec, "threadId") ?? wake.ThreadId) != wake.ThreadId || (Number(spec, "generation") ?? wake.Generation) != wake.Generation)
             throw new InvalidDataException("the wake-grant is for another thread or generation");
 
         return new WakeGrant(
             Text(body, "token") ?? throw new InvalidDataException("the wake-grant has no token"),
+            Text(spec, "createdBy"),
             Text(spec, "workspaceKey"),
             Text(spec, "agentKind"),
             Text(spec, "agentSessionId"),

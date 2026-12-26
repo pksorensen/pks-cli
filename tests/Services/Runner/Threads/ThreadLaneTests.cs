@@ -15,6 +15,9 @@ public class ThreadLaneTests
 {
     private static readonly CancellationToken None = CancellationToken.None;
 
+    private static string HostSecret(ThreadLaneFixture f) =>
+        (string)JsonNode.Parse(File.ReadAllText(Path.Combine(f.StateDir, "lane", "host.json")))!["secret"]!;
+
     [Fact]
     public async Task One_limit_holds_across_projects_and_the_next_wake_follows_when_a_slot_is_free()
     {
@@ -188,6 +191,10 @@ public class ThreadLaneTests
         f.Read("cmdline", 1, 7).Should().NotContain(FakeThreadPlatform.ThreadToken);
         f.Read("env", 1, 7).Should().NotContain(FakeThreadPlatform.ThreadToken).And.NotContain("runner-token");
         f.Log.Should().NotContain(l => l.Contains("token-"));
+        var secret = HostSecret(f);
+        f.Read("spec", 1, 7).Should().NotContain(secret);
+        f.Read("env", 1, 7).Should().NotContain(secret);
+        f.Log.Should().NotContain(l => l.Contains(secret));
         f.Platform.Calls.Should().NotContain(c => c.Body.Contains(Path.GetFileName(f.Workspace)), "folder paths are never sent");
 
         f.Finish(1, 0, 7);
@@ -352,6 +359,86 @@ public class ThreadLaneTests
         Outcome(f, "a").Should().Be("failure/refused_by_policy");
         lane.Awake.Should().Be(0);
         f.Workers(1).Should().BeEmpty();
+    }
+
+    [Theory]
+    [InlineData("user-2")]
+    [InlineData("USER-1")]
+    [InlineData(null)]
+    public async Task A_thread_of_somebody_who_is_not_listed_never_reaches_a_worker(string? creator)
+    {
+        using var f = new ThreadLaneFixture();
+        f.Platform.CreatedBy = creator;
+        var lane = f.Start();
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+
+        await lane.PassAsync(None);
+        await lane.PassAsync(None);
+
+        Outcome(f, "a").Should().Be("failure/refused_by_policy");
+        f.Workers(1).Should().BeEmpty();
+        Directory.EnumerateFiles(Path.Combine(f.StateDir, "lane", "specs")).Should().BeEmpty();
+        f.Log.Should().Contain(l => l.Contains(creator ?? "did not say whose"));
+    }
+
+    [Fact]
+    public async Task A_policy_without_people_lets_nobody_in()
+    {
+        using var f = new ThreadLaneFixture();
+        var policy = JsonNode.Parse(File.ReadAllText(f.PolicyFile))!.AsObject();
+        policy.Remove("people");
+        File.WriteAllText(f.PolicyFile, policy.ToJsonString());
+        var lane = f.Start();
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+
+        await lane.PassAsync(None);
+        await lane.PassAsync(None);
+
+        Outcome(f, "a").Should().Be("failure/refused_by_policy");
+        f.Log.Should().ContainSingle(l => l.Contains("\"people\" in the policy file is empty"));
+    }
+
+    [Fact]
+    public async Task A_person_taken_off_the_list_gets_no_new_worker()
+    {
+        using var f = new ThreadLaneFixture();
+        var lane = f.Start();
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+        await lane.PassAsync(None);
+        await Until(() => f.Workers(1).Count == 1, "the worker");
+
+        f.WritePolicy(people: ["user-2"]);
+        lane = f.Start();
+        Kill(f.Workers(1)[0]);
+        await Until(() => f.Platform.Find("a").Result is not null, "the end", () => lane.PassAsync(None));
+
+        Outcome(f, "a").Should().Be("failure/refused_by_policy");
+        f.Workers(1).Should().HaveCount(1);
+    }
+
+    [Fact]
+    public async Task The_machine_keeps_one_secret_and_shows_it_with_every_report_and_grant()
+    {
+        using var f = new ThreadLaneFixture();
+        // As an earlier lane left it, before there was a secret.
+        var file = Path.Combine(f.StateDir, "lane", "host.json");
+        Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+        File.WriteAllText(file, """{ "hostId": "host_old", "runnerName": "old" }""");
+        await f.Start().PassAsync(None);
+        var secret = HostSecret(f);
+        secret.Should().HaveLength(64);
+
+        f.Now += ThreadLane.HostReportInterval;
+        var lane = f.Start();
+        f.HostId.Should().Be("host_old");
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+        await lane.PassAsync(None);
+
+        HostSecret(f).Should().Be(secret);
+        File.GetUnixFileMode(file).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
+        f.Platform.CallsTo("threads/hosts").Should().HaveCountGreaterThan(2).And.OnlyContain(c => c.Body.Contains(secret));
+        f.Platform.CallsTo("wake-grant").Should().ContainSingle(c => c.Body.Contains(secret));
+        f.Platform.Calls.Where(c => !c.Path.Contains("threads/")).Should().NotContain(c => c.Body.Contains(secret));
     }
 
     [Fact]

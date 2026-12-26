@@ -71,13 +71,14 @@ internal sealed class ThreadLaneFixture : IDisposable
         File.WriteAllText(Path.Combine(Root, "probe.json"),
             JsonSerializer.Serialize(new { agents = new[] { new { kind = "fake", version = "1.0", ready, reason } } }));
 
-    public void WritePolicy(bool remote = true, int awakeLimit = 4, string[]? projects = null, string[]? agents = null) =>
+    public void WritePolicy(bool remote = true, int awakeLimit = 4, string[]? projects = null, string[]? agents = null, string[]? people = null) =>
         File.WriteAllText(PolicyFile, JsonSerializer.Serialize(new
         {
             remote,
             awakeLimit,
             server = Platform.Url,
             projects = projects ?? ["poul/one", "poul/two"],
+            people = people ?? [FakeThreadPlatform.Creator],
             agents = agents ?? ["fake"],
             workspaces = new { main = new { folder = Workspace, label = "Main" } },
         }));

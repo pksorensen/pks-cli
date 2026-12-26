@@ -28,6 +28,7 @@ needed to register.
   "name": "workstation",                // shown on the platform; default is the host name
   "vibecast": "/opt/vibecast/vibecast", // default is vibecast on PATH
   "projects": ["poul/one", "poul/two"],
+  "people": ["6f1c2b0e-..."],           // user ids; the page for a new thread shows yours
   "agents": ["claude"],
   "workspaces": { "main": { "folder": "/workspaces/one", "label": "Main checkout" } },
   "awakeLimit": 4                       // across all projects
@@ -36,6 +37,11 @@ needed to register.
 
 The file is read again on every round. If it is missing, invalid or holds an unknown setting,
 everything is refused. Folder paths are never sent to the platform, only keys and labels.
+
+An agent can do whatever the user who runs the lane can do. That is why `people` is a list of its
+own: being a member of the project is not enough. The platform says whose thread a wake is for, and
+the lane ends the wake with `refused_by_policy` when that id is not listed. The log names the id. An
+empty or missing list refuses everybody.
 
 With `remote: false` the lane stops polling, claiming and starting workers. It still reports how
 running workers end. Making a running worker refuse input is up to the worker, which gets the
@@ -48,7 +54,7 @@ them up from the state folder:
 
 | Path under `STATE/lane` | |
 | --- | --- |
-| `host.json` | Host id and registration name. Delete it and the machine is a new one |
+| `host.json` | Host id, registration name and the machine's secret. Without the secret nobody can report as this machine or fetch its wakes. Delete the file and the machine is a new one |
 | `registrations.json` | Runner tokens, separate from the ordinary runner's |
 | `wakes/` | One record for each claimed wake, kept until the platform has the result |
 | `specs/` | Worker specifications with their tokens, mode 0600, deleted when the worker ends |

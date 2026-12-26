@@ -90,6 +90,7 @@ public sealed class ThreadLane(
         var policy = ThreadLanePolicy.Load(policyPath, out var refusal);
         if (policy is { Remote: false }) refusal = "remote input is switched off in the policy file";
         Tell("policy", refusal is null ? null : $"no threads are accepted: {refusal}");
+        Tell("people", policy is { Remote: true, People.Count: 0 } ? "no threads are accepted: \"people\" in the policy file is empty" : null);
         var binary = binaryOverride ?? policy?.Vibecast ?? "vibecast";
 
         await LookAfterWakesAsync(policy, binary, ct);
@@ -186,7 +187,7 @@ public sealed class ThreadLane(
         WakeGrant grant;
         try
         {
-            grant = await platform.GrantAsync(registration, wake, CancellationToken.None);
+            grant = await platform.GrantAsync(registration, wake, state.Host.Secret, CancellationToken.None);
         }
         catch (Exception ex) when (IsPlatformTrouble(ex))
         {
@@ -200,7 +201,8 @@ public sealed class ThreadLane(
 
         var workspaceKey = grant.WorkspaceKey ?? wake.WorkspaceKey;
         var permissions = grant.PermissionPolicy ?? "ask";
-        var refusal = policy.RefuseWorkspace(workspaceKey)
+        var refusal = policy.RefusePerson(grant.CreatedBy)
+            ?? policy.RefuseWorkspace(workspaceKey)
             ?? (wake.WorkspaceKey is not null && wake.WorkspaceKey != workspaceKey ? "the job and the grant name different workspaces" : null)
             ?? ((grant.AgentKind ?? wake.AgentKind) != wake.AgentKind ? "the job and the grant name different agents" : null)
             ?? (permissions is "ask" or "auto" ? null : $"permission policy '{permissions}' is not allowed");
@@ -215,6 +217,7 @@ public sealed class ThreadLane(
             registration.Server, grant.Token, wake.ThreadId, wake.Generation, policy.Workspaces[workspaceKey!].Folder,
             wake.AgentKind, grant.AgentSessionId, grant.Model, grant.Effort, permissions, state.Root, policyPath));
         wake.WorkspaceKey = workspaceKey;
+        wake.CreatedBy = grant.CreatedBy;
         wake.Binary = binary;
         await LaunchAsync(wake);
         if (wake.Phase != ThreadWakePhase.Started) return;
@@ -321,7 +324,7 @@ public sealed class ThreadLane(
         // A new worker takes in remote input, so it waits while that is switched off.
         if (policy is not { Remote: true }) return;
         if (!policy.AllowsProject(wake.Owner, wake.Project) || !policy.AllowsAgent(wake.AgentKind)
-            || policy.RefuseWorkspace(wake.WorkspaceKey) is not null)
+            || policy.RefusePerson(wake.CreatedBy) is not null || policy.RefuseWorkspace(wake.WorkspaceKey) is not null)
         {
             End(wake, "failure", "refused_by_policy", exitCode);
             return;
@@ -501,6 +504,7 @@ public sealed class ThreadLane(
         }).ToList();
         var report = new HostReport(
             state.Host.HostId,
+            state.Host.Secret,
             policy.Name ?? Environment.MachineName,
             policy.Workspaces.Select(w => new HostWorkspace(w.Key, w.Value.Label ?? w.Key)).ToList(),
             agents,

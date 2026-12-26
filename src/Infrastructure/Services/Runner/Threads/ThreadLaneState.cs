@@ -9,8 +9,9 @@ using PKS.Infrastructure.Services.Security;
 namespace PKS.Infrastructure.Services.Runner.Threads;
 
 /// <summary>Who this machine is on the platform. Made once and never changed: jobs are pinned to
-/// the host id, and the platform keeps a runner's id only as long as its name is the same.</summary>
-public sealed record ThreadLaneHost(string HostId, string RunnerName);
+/// the host id, and the platform keeps a runner's id only as long as its name is the same. The secret is what stops
+/// another runner from reporting as this machine; only the platform ever gets it.</summary>
+public sealed record ThreadLaneHost(string HostId, string RunnerName, string Secret);
 
 public enum ThreadWakePhase
 {
@@ -35,6 +36,9 @@ public sealed class ThreadWakeRecord
     public int Generation { get; set; }
     public string AgentKind { get; set; } = "";
     public string? WorkspaceKey { get; set; }
+
+    /// <summary>Whose thread it is, once the grant has said so.</summary>
+    public string? CreatedBy { get; set; }
     public ThreadWakePhase Phase { get; set; }
     public DateTimeOffset ClaimedAt { get; set; }
 
@@ -135,14 +139,19 @@ public sealed class ThreadLaneState : IDisposable
             var host = JsonSerializer.Deserialize<ThreadLaneHost>(File.ReadAllText(path), JsonOptions);
             if (!ThreadLaneNames.IsSlug(host?.HostId) || string.IsNullOrWhiteSpace(host!.RunnerName))
                 throw new InvalidOperationException($"{path} is damaged; restore it, or move it away to register as a new machine");
+            if (!string.IsNullOrEmpty(host.Secret)) return host;
+            host = host with { Secret = NewSecret() };
+            WriteAtomic(path, host);
             return host;
         }
 
         var id = RandomNumberGenerator.GetString("abcdefghijklmnopqrstuvwxyz234567", 20);
-        var created = new ThreadLaneHost($"host_{id}", $"{Environment.MachineName}-threads-{id[..6]}");
+        var created = new ThreadLaneHost($"host_{id}", $"{Environment.MachineName}-threads-{id[..6]}", NewSecret());
         WriteAtomic(path, created);
         return created;
     }
+
+    private static string NewSecret() => Convert.ToHexStringLower(RandomNumberGenerator.GetBytes(32));
 
     public async Task SaveRegistrationAsync(Models.AgenticsRunnerRegistration registration)
     {
