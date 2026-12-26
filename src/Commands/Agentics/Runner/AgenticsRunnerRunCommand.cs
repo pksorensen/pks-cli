@@ -221,6 +221,18 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         [CommandOption("--configure")]
         [Description("Re-run the interactive capability/chat-model configuration prompts even if this registration already has a persisted profile from a previous run. Ignored on a non-interactive console (never blocks).")]
         public bool Configure { get; set; }
+
+        [CommandOption("--threads")]
+        [Description("Serve agent threads instead of jobs: one lane for all projects in the policy file. Needs --state and --policy.")]
+        public bool Threads { get; set; }
+
+        [CommandOption("--state <DIR>")]
+        [Description("(--threads only) Folder that keeps awake threads across a runner restart. Must be on a real disk, not in memory.")]
+        public string? State { get; set; }
+
+        [CommandOption("--policy <FILE>")]
+        [Description("(--threads only) JSON file with the projects, workspaces and agents this machine allows. See docs/agentics-thread-lane.md.")]
+        public string? Policy { get; set; }
     }
 
     /// <summary>Optional so the many existing test call sites keep compiling; when DI supplies it,
@@ -315,6 +327,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         try
         {
             DisplayBanner();
+
+            if (settings.Threads)
+                return await ThreadLaneMode.RunAsync(settings, _agenticsAuth, _console);
 
             // Reap what the previous runner could not. A runner killed by a reboot never reaches its
             if (!string.IsNullOrWhiteSpace(settings.Sponsor))
