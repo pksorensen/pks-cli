@@ -141,11 +141,26 @@ internal sealed class ThreadLaneFixture : IDisposable
     {
         _state?.Dispose();
         Platform.Dispose();
-        foreach (var file in Directory.EnumerateFiles(Root, "worker.thr_*"))
-            if (int.TryParse(file.Split('.')[^1], out var pid) && ThreadLaneMachine.StartTime(pid) is not null
-                && File.ReadAllText($"/proc/{pid}/cmdline").Contains(Root))
-                Kill(pid);
+        // Found by the folder, which is this test's own: a worker that has only just been launched has
+        // not written down its pid yet.
+        while (Mine() is { Count: > 0 } pids)
+        {
+            foreach (var pid in pids)
+                try { Kill(pid); }
+                catch (Exception ex) when (ex is ArgumentException or InvalidOperationException) { /* ended meanwhile */ }
+            System.Threading.Thread.Sleep(50);
+        }
         try { Directory.Delete(Root, recursive: true); }
         catch (IOException) { /* a shell that is just ending may still write its exit code */ }
+    }
+
+    private List<int> Mine() =>
+        Directory.EnumerateDirectories("/proc").Select(d => int.TryParse(Path.GetFileName(d), out var pid) ? pid : 0)
+            .Where(pid => pid > 0 && pid != Environment.ProcessId && CommandLine(pid).Contains(Root)).ToList();
+
+    private static string CommandLine(int pid)
+    {
+        try { return File.ReadAllText($"/proc/{pid}/cmdline"); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return ""; }
     }
 }

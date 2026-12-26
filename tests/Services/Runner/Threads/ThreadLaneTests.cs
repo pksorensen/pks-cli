@@ -433,6 +433,7 @@ public class ThreadLaneTests
         f.HostId.Should().Be("host_old");
         f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
         await lane.PassAsync(None);
+        await Until(() => f.Workers(1).Count == 1, "the worker");
 
         HostSecret(f).Should().Be(secret);
         File.GetUnixFileMode(file).Should().Be(UnixFileMode.UserRead | UnixFileMode.UserWrite);
