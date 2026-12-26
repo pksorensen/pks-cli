@@ -4,6 +4,13 @@ All notable changes to the Claude .NET 9 template will be documented in this fil
 
 This template follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and uses [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 
+## [4.0.1](https://github.com/pksorensen/pks-cli/compare/claude-dotnet-9-v4.0.0...claude-dotnet-9-v4.0.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **codex:** a sign-in is used only at the platform it was made for ([4ed8ce4](https://github.com/pksorensen/pks-cli/commit/4ed8ce457720fd96a4d2177fc6a1707d0c20fccd))
+
 ## [4.0.0](https://github.com/pksorensen/pks-cli/compare/claude-dotnet-9-v3.0.0...claude-dotnet-9-v4.0.0) (2026-03-04)
 
 
