@@ -359,6 +359,42 @@ public class ThreadLaneTests
     }
 
     [Fact]
+    public async Task A_sign_in_that_fails_for_one_project_does_not_stop_the_other()
+    {
+        using var f = new ThreadLaneFixture();
+        f.UserToken = audience => audience.EndsWith("/one")
+            ? Task.FromException<string?>(new TaskCanceledException("the sign-in server is slow"))
+            : Task.FromResult<string?>("user-token");
+        var lane = f.Start();
+        f.Platform.Queue("b", "poul/two", f.HostId, Thread(2));
+
+        await lane.PassAsync(None);
+
+        f.Platform.Claimed.Should().Equal("b");
+    }
+
+    [Theory]
+    [InlineData("""[{"threadId":"thr_00000000000000000001","generation":1,"pid":SELF,"startTime":1,"bootId":"BOOT"}]""", 0)]
+    [InlineData("""[{"threadId":"thr_00000000000000000001","generation":1,"pid":SELF,"startTime":1,"bootId":"BOOT","alive":true}]""", 1)]
+    [InlineData("""[{"threadId":"thr_00000000000000000001","generation":1,"pid":SELF,"bootId":"BOOT","alive":false}]""", 0)]
+    [InlineData("""[{"threadId":"thr_00000000000000000001","generation":1,"pid":SELF,"bootId":"an earlier boot"}]""", 0)]
+    [InlineData("""[{"threadId":"thr_00000000000000000001","generation":1,"process":{"pid":SELF}}]""", null)]
+    [InlineData("""{"somethingElse":[]}""", null)]
+    public async Task A_listed_worker_counts_when_it_lives_and_an_unknown_format_is_an_error(string json, int? living)
+    {
+        using var f = new ThreadLaneFixture();
+        f.Start();
+        File.WriteAllText(Path.Combine(f.Root, "list.json"),
+            json.Replace("SELF", Environment.ProcessId.ToString()).Replace("BOOT", ThreadLaneMachine.BootId()));
+        File.WriteAllText(f.Binary, "#!/bin/sh\ncat \"$(dirname \"$0\")/list.json\"\n");
+
+        var list = () => f.ListAsync();
+
+        if (living is null) await list.Should().ThrowAsync<InvalidDataException>();
+        else (await list()).Should().HaveCount(living.Value);
+    }
+
+    [Fact]
     public void Two_lanes_cannot_share_a_state_folder()
     {
         using var f = new ThreadLaneFixture();

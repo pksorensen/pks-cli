@@ -53,6 +53,10 @@ public sealed class ThreadLanePlatform(HttpClient http)
 {
     public static readonly TimeSpan CallTimeout = TimeSpan.FromSeconds(15);
 
+    /// <summary>Not the ordinary runner's labels: the platform uses those to tell whether a station
+    /// has a runner, and the lane never takes station jobs.</summary>
+    private static readonly string[] Labels = ["agent-threads"];
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -62,7 +66,7 @@ public sealed class ThreadLanePlatform(HttpClient http)
         string server, string owner, string project, string name, string? bearer, CancellationToken ct)
     {
         var body = await SendAsync(HttpMethod.Post, $"{server}/api/owners/{owner}/projects/{project}/runners",
-            bearer, new { name, labels = RunnerRegistrar.BuildDefaultRunnerLabels() }, ct);
+            bearer, new { name, labels = Labels }, ct);
         var id = Text(body, "id");
         var token = Text(body, "token");
         if (id is null || token is null)

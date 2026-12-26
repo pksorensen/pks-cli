@@ -103,21 +103,19 @@ public sealed class ThreadWorkers(ThreadLaneState state)
         foreach (var item in Items(document.RootElement, "threads", "workers"))
         {
             var threadId = ThreadLanePlatform.Text(item, "threadId") ?? ThreadLanePlatform.Text(item, "thread");
+            // Skipping an entry that cannot be read would count a living worker as gone.
             if (!ThreadLaneNames.IsThreadId(threadId)
                 || ThreadLanePlatform.Number(item, "generation") is not { } generation
-                || ThreadLanePlatform.Number(item, "pid") is not { } pid) continue;
+                || ThreadLanePlatform.Number(item, "pid") is not { } pid)
+                throw new InvalidDataException("vibecast listed a worker in an unknown format");
 
-            // vibecast says who it thinks is alive; the kernel decides. A pid from before a reboot,
-            // or one that has been reused since, is somebody else's process.
+            // A pid from before a reboot, or one that has been reused since, is somebody else's
+            // process. vibecast's own "alive" settles that; the start time does when it is silent.
             if ((ThreadLanePlatform.Text(item, "bootId") ?? boot) != boot || ThreadLaneMachine.StartTime(pid) is not { } started) continue;
-            if (long.TryParse(ThreadLanePlatform.Get(item, "startTime")?.ToString(), out var ticks))
-            {
-                if (ticks != started) continue;
-            }
-            else if (ThreadLanePlatform.Get(item, "alive")?.ValueKind == JsonValueKind.False)
-            {
-                continue;
-            }
+            var alive = ThreadLanePlatform.Get(item, "alive")?.ValueKind;
+            if (alive == JsonValueKind.False) continue;
+            if (alive != JsonValueKind.True
+                && long.TryParse(ThreadLanePlatform.Get(item, "startTime")?.ToString(), out var ticks) && ticks != started) continue;
             found.Add(new ListedWorker(threadId!, generation, new ProcessIdentity(pid, started, boot)));
         }
         return found;

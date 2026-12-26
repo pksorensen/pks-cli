@@ -25,7 +25,8 @@ internal sealed class ThreadLaneFixture : IDisposable
               [ -f "$f" ] || continue
               read -r pid boot thread generation <"$f"
               alive=false; kill -0 "$pid" 2>/dev/null && alive=true
-              printf '%s{"threadId":"%s","generation":%s,"pid":%s,"bootId":"%s","alive":%s}' "$comma" "$thread" "$generation" "$pid" "$boot" "$alive"
+              start=$(cut -d' ' -f22 "/proc/$pid/stat" 2>/dev/null || echo 0)
+              printf '%s{"threadId":"%s","generation":%s,"pid":%s,"startTime":%s,"bootId":"%s","alive":%s}' "$comma" "$thread" "$generation" "$pid" "$start" "$boot" "$alive"
               comma=,
             done
             printf ']\n' ;;
@@ -52,6 +53,8 @@ internal sealed class ThreadLaneFixture : IDisposable
     public string PolicyFile => Path.Combine(Root, "policy.json");
     public string Binary => Path.Combine(Root, "vibecast");
     public string Workspace => Path.Combine(Root, "secret-folder-name");
+
+    public Func<string, Task<string?>> UserToken { get; set; } = _ => Task.FromResult<string?>("user-token");
 
     private ThreadLaneState? _state;
 
@@ -88,8 +91,10 @@ internal sealed class ThreadLaneFixture : IDisposable
         _state?.Dispose();
         _state = ThreadLaneState.Open(StateDir);
         return new ThreadLane(_state, new ThreadLanePlatform(new HttpClient()), PolicyFile, null, Binary,
-            _ => Task.FromResult<string?>("user-token"), m => { lock (Log) Log.Add(m); }, () => Now);
+            audience => UserToken(audience), m => { lock (Log) Log.Add(m); }, () => Now);
     }
+
+    public Task<List<ListedWorker>> ListAsync() => new ThreadWorkers(_state!).ListAsync(Binary, CancellationToken.None);
 
     public static string Thread(int number) => $"thr_{number:d20}";
 

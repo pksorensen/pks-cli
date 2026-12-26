@@ -452,7 +452,7 @@ public sealed class ThreadLane(
             current.NextRegisterAt = _now() + RegisterRetryInterval;
             try
             {
-                var bearer = await userToken($"{server}/p/{owner}/{project}");
+                var bearer = await UserTokenAsync($"{server}/p/{owner}/{project}", ct);
                 var registration = await platform.RegisterAsync(server, owner, project, state.Host.RunnerName, bearer, ct);
                 await state.SaveRegistrationAsync(registration);
                 current.TokenRejected = false;
@@ -468,6 +468,19 @@ public sealed class ThreadLane(
             }
         }
         return usable;
+    }
+
+    /// <summary>A sign-in that must be renewed goes over the network, without a deadline of its own.</summary>
+    private async Task<string?> UserTokenAsync(string audience, CancellationToken ct)
+    {
+        try
+        {
+            return await userToken(audience).WaitAsync(ThreadLanePlatform.CallTimeout, ct);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            throw new HttpRequestException($"could not get a sign-in: {ex.Message}", ex);
+        }
     }
 
     private async Task ReportHostAsync(AgenticsRunnerRegistration registration, ThreadLanePolicy policy, CancellationToken ct)
