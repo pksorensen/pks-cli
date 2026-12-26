@@ -4,6 +4,13 @@ All notable changes to the PKS Fullstack template will be documented in this fil
 
 This template follows [Semantic Versioning](https://semver.org/spec/v2.0.0.html) and uses [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/).
 
+## [4.1.1](https://github.com/pksorensen/pks-cli/compare/pks-fullstack-v4.1.0...pks-fullstack-v4.1.1) (2026-12-26)
+
+
+### Bug Fixes
+
+* **codex:** a sign-in is used only at the platform it was made for ([4ed8ce4](https://github.com/pksorensen/pks-cli/commit/4ed8ce457720fd96a4d2177fc6a1707d0c20fccd))
+
 ## [4.1.0](https://github.com/pksorensen/pks-cli/compare/pks-fullstack-v4.0.0...pks-fullstack-v4.1.0) (2026-03-17)
 
 
