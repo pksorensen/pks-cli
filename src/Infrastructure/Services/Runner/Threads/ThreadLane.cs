@@ -36,6 +36,7 @@ public sealed class ThreadLane(
 
     private readonly Func<DateTimeOffset> _now = clock ?? (() => DateTimeOffset.UtcNow);
     private readonly ThreadWorkers _workers = new(state);
+    internal TimeSpan CommandTimeout { set => _workers.CommandTimeout = value; }
     private readonly List<ThreadWakeRecord> _wakes = state.LoadWakes(log);
     private readonly Dictionary<string, ProjectState> _projects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (DateTimeOffset At, int Failures)> _patchRetry = new();
@@ -413,6 +414,12 @@ public sealed class ThreadLane(
             var unready = policy.Agents.Where(a => !_agents.Any(p => p.Kind == a && p.Ready))
                 .Select(a => $"{a} ({_agents.FirstOrDefault(p => p.Kind == a)?.Reason ?? "not installed"})").ToList();
             Tell("agents", unready.Count == 0 ? null : $"not ready: {string.Join(", ", unready)}");
+        }
+        catch (TimeoutException ex) when (_agents.Count > 0)
+        {
+            // A machine that is too busy to answer says nothing about its agents. Forgetting them
+            // would stop every wake until a later round gets an answer.
+            Tell("agents", $"the agents are as last seen: {ex.Message}");
         }
         catch (Exception ex) when (ex is not OperationCanceledException || !ct.IsCancellationRequested)
         {

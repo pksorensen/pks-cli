@@ -131,6 +131,37 @@ public class ThreadLaneTests
     }
 
     [Fact]
+    public async Task Agents_are_remembered_when_the_machine_is_too_busy_to_look()
+    {
+        using var f = new ThreadLaneFixture();
+        var lane = f.Start();
+        await lane.PassAsync(None);
+        File.WriteAllText(Path.Combine(f.Root, "probe-slow"), "");
+        lane.CommandTimeout = TimeSpan.FromSeconds(3);
+        f.Now += TimeSpan.FromMinutes(2);
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+
+        await lane.PassAsync(None);
+
+        f.Platform.Claimed.Should().ContainSingle();
+        f.Log.Should().Contain(l => l.Contains("as last seen"));
+    }
+
+    [Fact]
+    public async Task Agents_that_never_answered_are_not_used()
+    {
+        using var f = new ThreadLaneFixture();
+        File.WriteAllText(Path.Combine(f.Root, "probe-slow"), "");
+        var lane = f.Start();
+        lane.CommandTimeout = TimeSpan.FromSeconds(1);
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+
+        await lane.PassAsync(None);
+
+        f.Platform.Claimed.Should().BeEmpty();
+    }
+
+    [Fact]
     public async Task The_specification_is_private_and_nothing_secret_leaves_it()
     {
         using var f = new ThreadLaneFixture();

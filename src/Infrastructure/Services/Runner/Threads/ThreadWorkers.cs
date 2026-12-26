@@ -22,7 +22,7 @@ public sealed class ThreadWorkers(ThreadLaneState state)
     /// <summary>How long a launch may go without showing a pid before it counts as failed.</summary>
     public static readonly TimeSpan LaunchGrace = TimeSpan.FromSeconds(30);
 
-    private static readonly TimeSpan CommandTimeout = TimeSpan.FromSeconds(30);
+    internal TimeSpan CommandTimeout { get; set; } = TimeSpan.FromSeconds(30);
 
     // The folder "lock" is what makes a launch happen at most once. A runner that died right after
     // launching leaves no trace of whether the shell got going, so the next one can take the lock
@@ -146,7 +146,7 @@ public sealed class ThreadWorkers(ThreadLaneState state)
         };
     }
 
-    private static async Task<string> RunAsync(string binary, string[] arguments, CancellationToken ct)
+    private async Task<string> RunAsync(string binary, string[] arguments, CancellationToken ct)
     {
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(ct);
         deadline.CancelAfter(CommandTimeout);

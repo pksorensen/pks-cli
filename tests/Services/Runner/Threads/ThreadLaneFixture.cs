@@ -17,7 +17,7 @@ internal sealed class ThreadLaneFixture : IDisposable
         #!/bin/sh
         here=$(dirname "$0")
         case "$1 $2" in
-          "agents probe") cat "$here/probe.json" ;;
+          "agents probe") [ -f "$here/probe-slow" ] && sleep 20; cat "$here/probe.json" ;;
           "thread list")
             [ -f "$here/list-broken" ] && exit 1
             printf '['; comma=
