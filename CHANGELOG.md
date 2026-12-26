@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.41.0](https://github.com/pksorensen/pks-cli/compare/v7.40.0...v7.41.0) (2026-12-26)
+
+
+### Features
+
+* **runner:** run --threads serves long-lived agent threads ([#208](https://github.com/pksorensen/pks-cli/issues/208)) ([6a5148b](https://github.com/pksorensen/pks-cli/commit/6a5148b8318b324b5d7bb5dbcbbf244feb32be6b))
+
 ## [7.40.0](https://github.com/pksorensen/pks-cli/compare/v7.39.0...v7.40.0) (2026-12-22)
 
 
