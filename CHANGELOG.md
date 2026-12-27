@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.43.0](https://github.com/pksorensen/pks-cli/compare/v7.42.1...v7.43.0) (2026-12-27)
+
+
+### Features
+
+* **runner:** tell the platform which models a thread can use ([65d26e7](https://github.com/pksorensen/pks-cli/commit/65d26e7100b123a5db4033d455c21c0b09d48b47))
+
 ## [7.42.1](https://github.com/pksorensen/pks-cli/compare/v7.42.0...v7.42.1) (2026-12-27)
 
 
