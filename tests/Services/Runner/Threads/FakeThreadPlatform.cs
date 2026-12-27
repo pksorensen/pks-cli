@@ -45,6 +45,12 @@ internal sealed class FakeThreadPlatform : IDisposable
     /// <summary>What a wake-grant says about where and how to run.</summary>
     public JsonObject GrantSpec { get; set; } = new() { ["workspaceKey"] = "main", ["permissionPolicy"] = "ask" };
 
+    /// <summary>What a machine hears when it reports.</summary>
+    public JsonObject HostReply { get; set; } = new();
+
+    /// <summary>A runner that is registered already, as an ordinary one is before it has threads.</summary>
+    public string Register(string project) { lock (_gate) return _tokens[project] = $"runner-token-{++_tokenNumber}"; }
+
     public const string ThreadToken = "thread-token-that-must-not-leak";
 
     public FakeThreadPlatform()
@@ -131,7 +137,7 @@ internal sealed class FakeThreadPlatform : IDisposable
                     if (secret is not { Length: >= 32 }) return (400, new JsonObject { ["error"] = "hostSecret is missing or invalid" });
                     if (!_hostSecrets.TryAdd((string)body["hostId"]!, secret) && _hostSecrets[(string)body["hostId"]!] != secret)
                         return (409, new JsonObject { ["error"] = "this host id belongs to another machine" });
-                    return (200, new JsonObject());
+                    return (200, HostReply.DeepClone());
                 case "runners/jobs":
                     // Like the real one: only needs a job declares are matched, and the type is not looked at.
                     var offered = body["capabilities"]!.AsArray().Select(c => (string)c!).ToHashSet();

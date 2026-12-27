@@ -17,7 +17,7 @@ public enum WorkerCondition { Starting, Running, Exited, Lost }
 /// runner started: only a parent can wait for a process, and that parent is gone.
 /// </summary>
 [SupportedOSPlatform("linux")]
-public sealed class ThreadWorkers(ThreadLaneState state)
+public sealed class ThreadWorkers(ThreadLaneState state) : IThreadMachine
 {
     /// <summary>How long a launch may go without showing a pid before it counts as failed.</summary>
     public static readonly TimeSpan LaunchGrace = TimeSpan.FromSeconds(30);
@@ -27,7 +27,7 @@ public sealed class ThreadWorkers(ThreadLaneState state)
     // The folder "lock" is what makes a launch happen at most once. A runner that died right after
     // launching leaves no trace of whether the shell got going, so the next one can take the lock
     // itself and know for certain that it never will.
-    private const string Shell = """
+    internal const string Shell = """
         umask 077
         run=$1; binary=$2; spec=$3
         exec </dev/null >>"$run/log" 2>&1
@@ -43,6 +43,13 @@ public sealed class ThreadWorkers(ThreadLaneState state)
     /// <summary>Credentials of the runner's own that a worker, and so an agent, has no use for.</summary>
     private static readonly string[] RunnerOnlyVariables =
         ["AGENTICS_REGISTRATION_TOKEN", "AGENTICS_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_TOKEN", "ACTIONS_ID_TOKEN_REQUEST_URL"];
+
+    public string StateDir => state.Root;
+
+    public Task<string> BootAsync(ThreadWakeRecord wake) => Task.FromResult(ThreadLaneMachine.BootId());
+
+    public Task<(WorkerCondition Condition, int? ExitCode)> InspectAsync(ThreadWakeRecord wake, DateTimeOffset now) =>
+        Task.FromResult(Inspect(wake, now));
 
     public async Task LaunchAsync(ThreadWakeRecord wake)
     {
@@ -124,7 +131,11 @@ public sealed class ThreadWorkers(ThreadLaneState state)
     public async Task<List<HostAgent>> ProbeAgentsAsync(string binary, CancellationToken ct)
     {
         using var document = JsonDocument.Parse(await RunAsync(binary, ["agents", "probe", "--json"], ct));
-        return Items(document.RootElement, "agents")
+        return ReadAgents(document.RootElement);
+    }
+
+    internal static List<HostAgent> ReadAgents(JsonElement root) =>
+        Items(root, "agents")
             .Where(a => ThreadLaneNames.IsSlug(ThreadLanePlatform.Text(a, "kind")))
             .Select(a => new HostAgent(
                 ThreadLanePlatform.Text(a, "kind")!,
@@ -132,9 +143,8 @@ public sealed class ThreadWorkers(ThreadLaneState state)
                 ThreadLanePlatform.Get(a, "ready")?.ValueKind == JsonValueKind.True,
                 ThreadLanePlatform.Text(a, "reason")))
             .ToList();
-    }
 
-    private static IEnumerable<JsonElement> Items(JsonElement root, params string[] names)
+    internal static IEnumerable<JsonElement> Items(JsonElement root, params string[] names)
     {
         var list = root.ValueKind == JsonValueKind.Array
             ? root

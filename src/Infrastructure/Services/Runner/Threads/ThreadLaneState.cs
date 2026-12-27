@@ -86,13 +86,14 @@ public sealed class ThreadLaneState : IDisposable
     private string WakesDir => Path.Combine(LaneDir, "wakes");
     private string SpecsDir => Path.Combine(LaneDir, "specs");
     private string RunsDir => Path.Combine(LaneDir, "runs");
+    private string PlacesDir => Path.Combine(LaneDir, "places");
     private string RegistrationsFile => Path.Combine(LaneDir, "registrations.json");
 
     private ThreadLaneState(string root, FileStream laneLock)
     {
         Root = root;
         _lock = laneLock;
-        foreach (var dir in new[] { WakesDir, SpecsDir, RunsDir })
+        foreach (var dir in new[] { WakesDir, SpecsDir, RunsDir, PlacesDir })
             Directory.CreateDirectory(dir, PrivateDir);
         Host = LoadOrCreateHost();
         Registrations = new AgenticsRunnerConfigurationService(
@@ -157,6 +158,24 @@ public sealed class ThreadLaneState : IDisposable
     {
         await Registrations.AddRegistrationAsync(registration);
         SecurityFiles.Restrict(RegistrationsFile);
+    }
+
+    internal void Save(ThreadContainer place) => WriteAtomic(Path.Combine(PlacesDir, $"{place.ThreadId}.json"), place);
+
+    /// <summary>The containers of the threads on this runner. One that cannot be read is found again by its label.</summary>
+    internal List<ThreadContainer> LoadPlaces()
+    {
+        var places = new List<ThreadContainer>();
+        foreach (var file in Directory.EnumerateFiles(PlacesDir, "*.json").Order().ToList())
+        {
+            try
+            {
+                if (JsonSerializer.Deserialize<ThreadContainer>(File.ReadAllText(file), JsonOptions) is { } place
+                    && ThreadLaneNames.IsThreadId(place.ThreadId)) places.Add(place);
+            }
+            catch (JsonException) { }
+        }
+        return places;
     }
 
     public void Save(ThreadWakeRecord wake) => WriteAtomic(Path.Combine(WakesDir, $"{wake.Key}.json"), wake);
@@ -248,4 +267,4 @@ public sealed record ThreadWorkerSpec(
     string? Effort,
     string PermissionPolicy,
     string StateDir,
-    string PolicyFile);
+    string? PolicyFile);

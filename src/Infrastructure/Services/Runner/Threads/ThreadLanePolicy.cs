@@ -51,6 +51,13 @@ public sealed class ThreadLanePolicy
     /// <summary>Reserved for the workers; the lane itself only passes on where the file is.</summary>
     public bool Shell { get; set; }
 
+    /// <summary>Set by an ordinary runner, never by a file: the platform has already decided who may
+    /// start a thread in the runner's own project.</summary>
+    internal bool AnyPerson { get; init; }
+
+    /// <summary>The folders are inside a container, so they cannot be looked for here.</summary>
+    internal bool FoldersElsewhere { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new()
     {
         PropertyNamingPolicy = JsonNamingPolicy.CamelCase,
@@ -106,6 +113,7 @@ public sealed class ThreadLanePolicy
     /// <summary>Null when this person's threads may run here, otherwise the reason.</summary>
     public string? RefusePerson(string? id)
     {
+        if (AnyPerson && ThreadLaneNames.IsSlug(id)) return null;
         if (id is not null && People.Contains(id, StringComparer.Ordinal)) return null;
         return ThreadLaneNames.IsSlug(id)
             ? $"the thread belongs to user '{id}', who is not under \"people\" in the policy file"
@@ -119,6 +127,6 @@ public sealed class ThreadLanePolicy
     {
         if (string.IsNullOrEmpty(key) || !Workspaces.TryGetValue(key, out var workspace))
             return $"workspace '{key}' is not allowed on this machine";
-        return Directory.Exists(workspace.Folder) ? null : $"the folder for workspace '{key}' does not exist";
+        return FoldersElsewhere || Directory.Exists(workspace.Folder) ? null : $"the folder for workspace '{key}' does not exist";
     }
 }

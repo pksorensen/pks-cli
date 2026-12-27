@@ -15,7 +15,26 @@ public sealed record QueuedWake(
     int Generation,
     string AgentKind,
     string? WorkspaceKey,
-    DateTimeOffset CreatedAt);
+    DateTimeOffset CreatedAt)
+{
+    /// <summary>Only for an ordinary runner: what the thread's workspace is made from. Null when the
+    /// platform did not say, which it may do the next time it is asked.</summary>
+    public ThreadRepository? Repository { get; init; }
+}
+
+/// <summary>The project's code. A class and not a record, so that no log line can print the token.</summary>
+public sealed class ThreadRepository
+{
+    /// <summary>To clone from. For a repository on our own git server the token is part of it.</summary>
+    public string Url { get; set; } = "";
+    public string? Branch { get; set; }
+    public string? PushUrl { get; set; }
+    public string? Token { get; set; }
+    public Models.DevcontainerTemplateRef? Template { get; set; }
+}
+
+/// <summary>What the platform tells a machine that has reported.</summary>
+public sealed record HostReply(IReadOnlyList<string> Archived, string? Source);
 
 /// <summary>The platform's answer to a wake-grant.</summary>
 public sealed record WakeGrant(
@@ -39,7 +58,8 @@ public sealed record HostReport(
     IReadOnlyList<HostWorkspace> Workspaces,
     IReadOnlyList<HostAgent> Agents,
     int Slots,
-    int Awake);
+    int Awake,
+    string? Kind = null);
 
 /// <summary>The platform answered, and the answer was no.</summary>
 public sealed class ThreadLanePlatformException(HttpStatusCode status, string message) : Exception(message)
@@ -86,8 +106,11 @@ public sealed class ThreadLanePlatform(HttpClient http)
         };
     }
 
-    public Task ReportHostAsync(AgenticsRunnerRegistration registration, HostReport report, CancellationToken ct) =>
-        SendAsync(HttpMethod.Post, $"{Base(registration)}/threads/hosts", registration.Token, report, ct);
+    public async Task<HostReply> ReportHostAsync(AgenticsRunnerRegistration registration, HostReport report, CancellationToken ct)
+    {
+        var body = await SendAsync(HttpMethod.Post, $"{Base(registration)}/threads/hosts", registration.Token, report, ct);
+        return new HostReply(Strings(Get(body, "archived")).Where(ThreadLaneNames.IsThreadId).ToList(), Text(body, "source"));
+    }
 
     /// <summary>All queued wakes meant for this host. Anything else in the queue is left alone.</summary>
     public async Task<List<QueuedWake>> PollAsync(
@@ -125,7 +148,27 @@ public sealed class ThreadLanePlatform(HttpClient http)
             || Number(payload, "generation") is not { } generation) return null;
 
         return new QueuedWake(registration, jobId, threadId!, generation, agent, Text(payload, "workspaceKey"),
-            DateTimeOffset.TryParse(Text(job, "createdAt"), out var at) ? at : DateTimeOffset.MaxValue);
+            DateTimeOffset.TryParse(Text(job, "createdAt"), out var at) ? at : DateTimeOffset.MaxValue)
+        {
+            Repository = ReadRepository(definition),
+        };
+    }
+
+    private static ThreadRepository? ReadRepository(JsonElement? definition)
+    {
+        if (Text(definition, "repository") is not { Length: > 0 } url) return null;
+        var push = Get(definition, "commitBackRepository");
+        var template = Get(definition, "devcontainerTemplate");
+        return new ThreadRepository
+        {
+            Url = url,
+            Branch = Text(definition, "branch"),
+            PushUrl = Text(push, "url"),
+            Token = Text(push, "token"),
+            Template = Text(template, "id") is { Length: > 0 } id
+                ? new DevcontainerTemplateRef { Id = id, Source = Text(template, "source"), Version = Text(template, "version") }
+                : null,
+        };
     }
 
     /// <summary>The run id when the job is now ours, null when somebody else has it.</summary>

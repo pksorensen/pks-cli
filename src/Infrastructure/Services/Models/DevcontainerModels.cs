@@ -406,6 +406,15 @@ public class DevcontainerSpawnOptions
     /// </summary>
     public string? VolumeName { get; set; }
 
+    /// <summary>Extra labels for the volume, on top of the ones every spawned volume gets.</summary>
+    public Dictionary<string, string>? VolumeLabels { get; set; }
+
+    /// <summary>
+    /// The volume outlives its container and may already hold work: it is cloned into once and
+    /// never again. Needs <see cref="VolumeName"/> and the bootstrap workflow.
+    /// </summary>
+    public bool PersistentVolume { get; set; }
+
     /// <summary>
     /// Whether to copy source files into the volume (default: true)
     /// </summary>

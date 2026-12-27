@@ -8,6 +8,7 @@ using Docker.DotNet.Models;
 using Microsoft.Extensions.Logging;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
+using PKS.Infrastructure.Services.Runner.Threads;
 using Spectre.Console;
 
 namespace PKS.Infrastructure.Services;
@@ -242,13 +243,16 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             result.CompletedStep = DevcontainerSpawnStep.VolumeCreation;
 
             volumeName = options.VolumeName ?? GenerateVolumeName(options.ProjectName);
-            await CreateVolumeAsync(volumeName, new Dictionary<string, string>
+            var volumeLabels = new Dictionary<string, string>
             {
                 { "devcontainer.project", options.ProjectName },
                 { "pks.managed", "true" },
                 { "devcontainer.created", DateTime.UtcNow.ToString("o") },
                 { "vsch.local.repository.volume", volumeName }
-            });
+            };
+            foreach (var (key, value) in options.VolumeLabels ?? [])
+                volumeLabels[key] = value;
+            await CreateVolumeAsync(volumeName, volumeLabels);
 
             result.VolumeName = volumeName;
             _logger.LogInformation("Created volume: {VolumeName}", volumeName);
@@ -306,7 +310,12 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                 _logger.LogInformation("Bootstrap container started: {ContainerId}", bootstrapContainer.ContainerId);
 
                 // Step 6: Populate the volume — either by git-clone or by copying local files
-                if (options.GitUrl.HasValue)
+                if (options.PersistentVolume && await HoldsWorkAsync(bootstrapContainer.ContainerId, options.ProjectName))
+                {
+                    onProgress?.Invoke("The volume already holds the repository");
+                    _logger.LogInformation("Volume {VolumeName} already holds the repository, not cloning", volumeName);
+                }
+                else if (options.GitUrl.HasValue)
                 {
                     onProgress?.Invoke($"Cloning {PKS.Infrastructure.Services.Runner.GitCloneUrl.Redact(options.GitUrl)} into volume...");
                     _logger.LogInformation("Cloning repository into volume {VolumeName}...", volumeName);
@@ -321,6 +330,9 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                         options.CredentialSocketPath);
 
                     _logger.LogInformation("Repository cloned into volume");
+
+                    if (options.PersistentVolume)
+                        await ExecuteInBootstrapAsync(bootstrapContainer.ContainerId, $"touch {ClonedMarker}", timeoutSeconds: 30);
                 }
                 else if (options.CopySourceFiles)
                 {
@@ -768,6 +780,35 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         return $"devcontainer-{sanitized}-{guidSuffix}";
     }
 
+    private const string ClonedMarker = "/workspaces/.pks-cloned";
+
+    /// <summary>
+    /// Whether a persistent volume has been cloned into. A clone that was cut short leaves a folder
+    /// but no marker, and it is cleared so that the next one can succeed. A thread's own folder
+    /// means an agent has worked here, and then nothing is cleared whatever the marker says.
+    /// </summary>
+    private async Task<bool> HoldsWorkAsync(string bootstrapContainerId, string projectName)
+    {
+        var folder = $"'/workspaces/{projectName.Replace("'", "'\\''")}'";
+        var answer = await ExecuteInBootstrapAsync(bootstrapContainerId,
+            $"if [ -e {ClonedMarker} ] || [ -d {ThreadVolumes.PrivateFolder} ]; then echo present; else rm -rf {folder} && echo empty; fi",
+            timeoutSeconds: 120);
+        return (answer.Output ?? "").Trim() switch
+        {
+            "present" => true,
+            "empty" => false,
+            _ => throw new InvalidOperationException($"could not look into the volume: {answer.Error}"),
+        };
+    }
+
+    /// <summary>An agent thread's volume holds work that exists nowhere else, so nothing here may remove it.</summary>
+    private async Task<bool> BelongsToThreadAsync(string volumeName)
+    {
+        if (volumeName.StartsWith(ThreadVolumes.NamePrefix, StringComparison.Ordinal)) return true;
+        var volume = await _dockerClient.Volumes.InspectAsync(volumeName);
+        return volume?.Labels?.ContainsKey(ThreadVolumes.Label) == true;
+    }
+
     /// <inheritdoc/>
     public async Task CleanupFailedSpawnAsync(string volumeName, string? bootstrapPath = null, string? bootstrapContainerId = null)
     {
@@ -787,9 +828,16 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             {
                 try
                 {
-                    _logger.LogDebug("Removing Docker volume: {VolumeName}", volumeName);
-                    await _dockerClient.Volumes.RemoveAsync(volumeName, force: true);
-                    _logger.LogInformation("Removed Docker volume: {VolumeName}", volumeName);
+                    if (await BelongsToThreadAsync(volumeName))
+                    {
+                        _logger.LogInformation("Kept Docker volume {VolumeName}: it belongs to an agent thread", volumeName);
+                    }
+                    else
+                    {
+                        _logger.LogDebug("Removing Docker volume: {VolumeName}", volumeName);
+                        await _dockerClient.Volumes.RemoveAsync(volumeName, force: true);
+                        _logger.LogInformation("Removed Docker volume: {VolumeName}", volumeName);
+                    }
                 }
                 catch (Exception ex)
                 {

@@ -114,6 +114,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     private readonly List<Task> _runningJobTasks = new();
     private readonly object _runningJobTasksLock = new();
 
+    private const string DefaultGitUserName = "si-14x";
+    private const string DefaultGitUserEmail = "si-14x@agentics.dk";
+
     private void TrackRunningJob(Task jobTask)
     {
         lock (_runningJobTasksLock)
@@ -774,6 +777,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 if (_acsSms != null)
                     TrackRunningJob(Task.Run(() => RunDeliveryLoopAsync(registration, cts.Token), cts.Token));
 
+                // Not tracked as a job: stopping the runner must not wait for a thread, nor stop one.
+                var threads = Task.Run(() => RunThreadsAsync(registration, settings, credentialServer, cts.Token));
+
                 var jobsProcessed = 0;
                 while (!cts.Token.IsCancellationRequested)
                 {
@@ -813,6 +819,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 // then clean up all active spawn-mode job resources.
                 await DrainRunningJobTasksAsync();
                 await CleanupAllActiveJobsAsync();
+                await Task.WhenAny(threads, Task.Delay(TimeSpan.FromSeconds(5)));
 
                 DisplaySuccess($"Runner daemon stopped. Jobs processed: {jobsProcessed}");
 
@@ -1070,8 +1077,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             $"const w={System.Text.Json.JsonSerializer.Serialize(workspaceFolder)};" +
             "let j={};try{j=JSON.parse(fs.readFileSync(p,'utf8'))||{}}catch(e){}" +
             "j.projects=j.projects||{};" +
+            // Other jobs share the file, so it is left alone when there is nothing to say.
+            "if((j.projects[w]||{}).hasTrustDialogAccepted!==true){" +
             "j.projects[w]=Object.assign({},j.projects[w],{hasTrustDialogAccepted:true});" +
-            "fs.writeFileSync(p,JSON.stringify(j,null,2),{mode:0o600});" +
+            "fs.writeFileSync(p,JSON.stringify(j,null,2),{mode:0o600});}" +
             "console.log('trust-seeded');";
 
         try
@@ -2817,8 +2826,8 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
             scriptLines.AppendLine($"export BROADCAST_ID={job.AgentDef.BroadcastId}");
         }
 
-        var gitUserName = settings.GitUserName ?? "si-14x";
-        var gitUserEmail = settings.GitUserEmail ?? "si-14x@agentics.dk";
+        var gitUserName = settings.GitUserName ?? DefaultGitUserName;
+        var gitUserEmail = settings.GitUserEmail ?? DefaultGitUserEmail;
         scriptLines.AppendLine($"git config --global user.name \"{gitUserName}\"");
         scriptLines.AppendLine($"git config --global user.email \"{gitUserEmail}\"");
         scriptLines.AppendLine($"cd {workspaceFolder}");
