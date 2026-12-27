@@ -114,6 +114,39 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     private readonly List<Task> _runningJobTasks = new();
     private readonly object _runningJobTasksLock = new();
 
+    /// <summary>
+    /// Polls until <paramref name="stop"/> is cancelled, and only then. A request that times out also
+    /// throws an <see cref="OperationCanceledException"/>. Taking that for a stop left runners alive
+    /// that never asked for a job again.
+    /// </summary>
+    internal static async Task PollUntilStoppedAsync(Func<Task> poll, Action<Exception> failed, TimeSpan interval, CancellationToken stop)
+    {
+        while (!stop.IsCancellationRequested)
+        {
+            try
+            {
+                await poll();
+            }
+            catch (Exception) when (stop.IsCancellationRequested)
+            {
+                return;
+            }
+            catch (Exception ex)
+            {
+                failed(ex);
+            }
+
+            try
+            {
+                await Task.Delay(interval, stop);
+            }
+            catch (OperationCanceledException)
+            {
+                return;
+            }
+        }
+    }
+
     private const string DefaultGitUserName = "si-14x";
     private const string DefaultGitUserEmail = "si-14x@agentics.dk";
 
@@ -781,37 +814,20 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 var threads = Task.Run(() => RunThreadsAsync(registration, settings, credentialServer, cts.Token));
 
                 var jobsProcessed = 0;
-                while (!cts.Token.IsCancellationRequested)
-                {
-                    try
-                    {
-                        jobsProcessed += await PollAndDispatchOnceAsync(
-                            registration, settings, credentialServer,
-                            chatLlmBackendUrl, chatLlmBackendKey, chatLlmModelId, chatLlmVerbose,
-                            cts.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                    catch (Exception ex)
+                await PollUntilStoppedAsync(
+                    async () => jobsProcessed += await PollAndDispatchOnceAsync(
+                        registration, settings, credentialServer,
+                        chatLlmBackendUrl, chatLlmBackendKey, chatLlmModelId, chatLlmVerbose,
+                        cts.Token),
+                    ex =>
                     {
                         _console.MarkupLine($"[red]Polling error:[/] {ex.Message.EscapeMarkup()}");
                         _pollCounter.Add(1,
                             new KeyValuePair<string, object?>("owner", registration.Owner),
                             new KeyValuePair<string, object?>("project", registration.Project),
                             new KeyValuePair<string, object?>("result", "error"));
-                    }
-
-                    try
-                    {
-                        await Task.Delay(TimeSpan.FromSeconds(settings.PollingInterval), cts.Token);
-                    }
-                    catch (OperationCanceledException)
-                    {
-                        break;
-                    }
-                }
+                    },
+                    TimeSpan.FromSeconds(settings.PollingInterval), cts.Token);
 
                 _console.WriteLine();
 
