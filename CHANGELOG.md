@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.42.0](https://github.com/pksorensen/pks-cli/compare/v7.41.0...v7.42.0) (2026-12-27)
+
+
+### Features
+
+* **runner:** agent threads run on a project's ordinary runner ([1024190](https://github.com/pksorensen/pks-cli/commit/10241905f26c56ac1037052ad6f87e1250b15031))
+* **runner:** agent threads run on a project's ordinary runner ([5201846](https://github.com/pksorensen/pks-cli/commit/5201846d04393fc4cb6daa8b69a13674f04aa220))
+
 ## [7.41.0](https://github.com/pksorensen/pks-cli/compare/v7.40.0...v7.41.0) (2026-12-26)
 
 
