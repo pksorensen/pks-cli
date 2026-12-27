@@ -379,6 +379,13 @@ public static class RunnerReaperParsing
             return RunnerContainerKind.Foreign;
         }
 
+        // First, because a thread's container also carries labels of the other kinds. It holds work
+        // that is nowhere else and is long-lived on purpose.
+        if (labels.ContainsKey(Threads.ThreadVolumes.Label))
+        {
+            return RunnerContainerKind.Foreign;
+        }
+
         if (labels.TryGetValue(NamedLabel, out var named) && !string.IsNullOrWhiteSpace(named))
         {
             return RunnerContainerKind.Named;

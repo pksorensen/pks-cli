@@ -1,4 +1,40 @@
-# The thread lane
+# Agent threads
+
+A thread is an agent that lives for days: it sleeps when it has nothing to do and wakes when
+somebody writes to it. There are two ways to run threads. An ordinary project runner does it by
+itself, in containers. The lane further down runs them directly on a machine, in folders you name.
+
+## On a project's ordinary runner
+
+`pks agentics runner start --project owner/project` also serves the project's threads, as soon as
+threads are turned on for the project on the platform. There is nothing to set up on the machine.
+Until then the runner asks every five minutes and says nothing.
+
+Each thread has a container of its own, made from the project's devcontainer like a job's, and a
+volume of its own, `pks-thread-<id>`, with the clone and everything the agent leaves there. The
+container is kept while the thread sleeps. If it is lost, the next wake makes a new one on the same
+volume. What is outside the volume, such as a package installed by hand, is then gone.
+
+| | |
+| --- | --- |
+| What it needs | Linux, docker, a Claude login for the project, and `tmux`, `git`, `claude` and `npm` in the devcontainer |
+| `PKS_THREADS_MAX` | Threads awake at the same time, 4 by default. 0 turns them off. They do not count against the runner's jobs |
+| Access to code | The project's own repository and nothing else. One on GitHub needs a GitHub App, because the alternative is the token of whoever runs the runner |
+| Not for | Sponsored runners. Their projects share one Claude login, and would see each other's conversations |
+| State | `~/.pks-cli/threads/<server>-<owner>-<project>`, with the same content as the lane's below, plus `places/` with each thread's container |
+
+Restarting or updating the runner does not disturb a thread. Restarting its container or the machine
+ends the wake with `host_restarted`, and the next message wakes the thread again.
+
+A workspace that cannot be made is tried again after 1, 5 and 15 minutes. Then the wake ends with
+`workspace_not_ready`. When a thread is archived its container is stopped. Nothing is removed: the
+volume may hold work that was never pushed.
+
+**Cleaning up:** `pks` leaves thread containers and volumes alone, but docker does not. A
+machine-wide `docker system prune` or `docker volume prune -a` removes them if their container is
+stopped. Exclude them with `--filter label!=pks.agentics.thread`.
+
+## The thread lane
 
 `pks agentics runner run --threads` lets a machine run agent threads. It is one process for all
 projects on the machine, beside its ordinary runners. It claims queued wakes and starts one
@@ -19,7 +55,7 @@ pks agentics runner run --threads --state /workspaces/threads --policy ~/.config
 Sign in once per project with `pks agentics init`, or set `AGENTICS_REGISTRATION_TOKEN`. It is only
 needed to register.
 
-## Policy file
+### Policy file
 
 ```jsonc
 {
@@ -47,7 +83,7 @@ With `remote: false` the lane stops polling, claiming and starting workers. It s
 running workers end. Making a running worker refuse input is up to the worker, which gets the
 path of the policy file in its specification.
 
-## Restarts
+### Restarts
 
 Stopping the lane never stops a thread. Workers run in their own sessions, and the next lane picks
 them up from the state folder:

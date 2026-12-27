@@ -22,8 +22,12 @@ public sealed class ThreadLane(
     string? binaryOverride,
     Func<string, Task<string?>> userToken,
     Action<string> log,
-    Func<DateTimeOffset>? clock = null)
+    Func<DateTimeOffset>? clock = null,
+    ThreadRunner? runner = null)
 {
+    /// <summary>How long a runner leaves the platform alone after hearing that threads are off.</summary>
+    public static readonly TimeSpan OffInterval = TimeSpan.FromMinutes(5);
+
     public static readonly TimeSpan HostReportInterval = TimeSpan.FromSeconds(20);
     public static readonly TimeSpan ProbeInterval = TimeSpan.FromSeconds(60);
     public static readonly TimeSpan RegisterRetryInterval = TimeSpan.FromMinutes(1);
@@ -35,8 +39,12 @@ public sealed class ThreadLane(
     public const int MaxAttempts = 3;
 
     private readonly Func<DateTimeOffset> _now = clock ?? (() => DateTimeOffset.UtcNow);
-    private readonly ThreadWorkers _workers = new(state);
-    internal TimeSpan CommandTimeout { set => _workers.CommandTimeout = value; }
+    private readonly IThreadMachine _workers = runner?.Machine ?? new ThreadWorkers(state);
+    internal TimeSpan CommandTimeout { set => ((ThreadWorkers)_workers).CommandTimeout = value; }
+
+    /// <summary>Where the platform says the project's code is. Null until it has answered, or when it has no threads for us.</summary>
+    private string? _source;
+    private DateTimeOffset _offUntil = DateTimeOffset.MinValue;
     private readonly List<ThreadWakeRecord> _wakes = state.LoadWakes(log);
     private readonly Dictionary<string, ProjectState> _projects = new(StringComparer.OrdinalIgnoreCase);
     private readonly Dictionary<string, (DateTimeOffset At, int Failures)> _patchRetry = new();
@@ -87,19 +95,20 @@ public sealed class ThreadLane(
     internal async Task<bool> PassAsync(CancellationToken ct)
     {
         // Read every time, so that switching remote input off takes effect without a restart.
-        var policy = ThreadLanePolicy.Load(policyPath, out var refusal);
+        string? refusal = null;
+        var policy = runner?.Policy ?? ThreadLanePolicy.Load(policyPath, out refusal);
         if (policy is { Remote: false }) refusal = "remote input is switched off in the policy file";
         Tell("policy", refusal is null ? null : $"no threads are accepted: {refusal}");
-        Tell("people", policy is { Remote: true, People.Count: 0 } ? "no threads are accepted: \"people\" in the policy file is empty" : null);
+        Tell("people", policy is { Remote: true, AnyPerson: false, People.Count: 0 } ? "no threads are accepted: \"people\" in the policy file is empty" : null);
         var binary = binaryOverride ?? policy?.Vibecast ?? "vibecast";
 
         await LookAfterWakesAsync(policy, binary, ct);
 
-        if (policy is null) return false;
-        await ProbeAsync(policy, binary, ct);
+        if (policy is null || _now() < _offUntil) return false;
+        if (runner is null || _source is not null) await ProbeAsync(policy, binary, ct);
         var registrations = await RegisterAsync(policy, ct);
         await Task.WhenAll(registrations.Select(r => ReportHostAsync(r, policy, ct)));
-        if (!policy.Remote) return false;
+        if (!policy.Remote || (runner is not null && (_source is null || runner.RefuseSource(_source) is not null))) return false;
 
         var ready = _agents.Where(a => a.Ready && policy.AllowsAgent(a.Kind)).Select(a => a.Kind).ToHashSet();
         var queue = (await Task.WhenAll(registrations.Select(r => PollAsync(r, ready, ct))))
@@ -112,9 +121,12 @@ public sealed class ThreadLane(
         {
             ct.ThrowIfCancellationRequested();
             var reason = Refuse(wake, policy, ready);
-            Tell($"job:{wake.JobId}", reason is null ? null : $"{wake.ThreadId}: left in the queue, {reason}");
-            if (reason is null && await ClaimAndStartAsync(wake, policy, binary))
-                claimed = true;
+            var place = ThreadPlace.Ready;
+            // Before the claim: making a workspace can take longer than the platform waits for a claimed wake.
+            if (reason is null) (place, reason) = _workers.Prepare(wake);
+            Tell($"job:{wake.JobId}", reason is null ? null : $"{wake.ThreadId}: {(place == ThreadPlace.Failed ? "given up" : "left in the queue")}, {reason}");
+            if (place == ThreadPlace.Failed || reason is null && place == ThreadPlace.Ready)
+                claimed |= await ClaimAndStartAsync(wake, policy, binary, place == ThreadPlace.Failed);
         }
         return claimed;
     }
@@ -128,14 +140,14 @@ public sealed class ThreadLane(
         if (wake.WorkspaceKey is not null && policy.RefuseWorkspace(wake.WorkspaceKey) is { } workspace) return workspace;
         if (_wakes.Any(w => w.ThreadId == wake.ThreadId) || _strangers.Any(s => s.ThreadId == wake.ThreadId))
             return "an earlier worker of the same thread has not ended yet";
-        return Awake >= policy.AwakeLimit ? $"{Awake} of {policy.AwakeLimit} threads are awake" : null;
+        return Awake + _workers.Preparing(wake.ThreadId) >= policy.AwakeLimit ? $"{Awake} of {policy.AwakeLimit} threads are awake" : null;
     }
 
     /// <summary>
     /// Takes no cancellation token: once the job is ours, stopping half way would leave the
     /// platform waiting for a worker that never comes. Every step has its own deadline.
     /// </summary>
-    private async Task<bool> ClaimAndStartAsync(QueuedWake queued, ThreadLanePolicy policy, string binary)
+    private async Task<bool> ClaimAndStartAsync(QueuedWake queued, ThreadLanePolicy policy, string binary, bool noPlace)
     {
         string? runId;
         try
@@ -166,7 +178,9 @@ public sealed class ThreadLane(
         _wakes.Add(wake);
         state.Save(wake);
         log($"{wake.Key}: claimed for {wake.Owner}/{wake.Project} ({wake.AgentKind})");
-        await StartAsync(wake, queued.Registration, policy, binary);
+        // Claimed only to be able to end it: a job that nobody closes looks as if it is still coming.
+        if (noPlace) End(wake, "failure", "workspace_not_ready");
+        else await StartAsync(wake, queued.Registration, policy, binary);
         return true;
     }
 
@@ -214,8 +228,8 @@ public sealed class ThreadLane(
         }
 
         state.WriteSpec(wake, new ThreadWorkerSpec(
-            registration.Server, grant.Token, wake.ThreadId, wake.Generation, policy.Workspaces[workspaceKey!].Folder,
-            wake.AgentKind, grant.AgentSessionId, grant.Model, grant.Effort, permissions, state.Root, policyPath));
+            runner?.WorkerServer ?? registration.Server, grant.Token, wake.ThreadId, wake.Generation, policy.Workspaces[workspaceKey!].Folder,
+            wake.AgentKind, grant.AgentSessionId, grant.Model, grant.Effort, permissions, _workers.StateDir, runner is null ? policyPath : null));
         wake.WorkspaceKey = workspaceKey;
         wake.CreatedBy = grant.CreatedBy;
         wake.Binary = binary;
@@ -238,13 +252,13 @@ public sealed class ThreadLane(
     {
         wake.Attempt++;
         wake.Phase = ThreadWakePhase.Started;
-        wake.BootId = ThreadLaneMachine.BootId();
         wake.LaunchedAt = _now();
         wake.OrphanedWorker = null;
-        // Saved first: a runner that dies in between must find the attempt it may have started.
-        state.Save(wake);
         try
         {
+            wake.BootId = await _workers.BootAsync(wake);
+            // Saved first: a runner that dies in between must find the attempt it may have started.
+            state.Save(wake);
             await _workers.LaunchAsync(wake);
             log($"{wake.Key}: worker started{(wake.Attempt > 1 ? $" again (attempt {wake.Attempt} of {MaxAttempts})" : "")}");
         }
@@ -257,6 +271,7 @@ public sealed class ThreadLane(
 
     private async Task LookAfterWakesAsync(ThreadLanePolicy? policy, string binary, CancellationToken ct)
     {
+        await _workers.TendAsync(_wakes.Where(w => w.Phase != ThreadWakePhase.Ended).ToList(), ct);
         foreach (var wake in _wakes.ToList())
         {
             if (wake.Phase == ThreadWakePhase.Claimed)
@@ -278,7 +293,20 @@ public sealed class ThreadLane(
 
     private async Task LookAfterWorkerAsync(ThreadWakeRecord wake, ThreadLanePolicy? policy, string binary, CancellationToken ct)
     {
-        var (condition, exitCode) = _workers.Inspect(wake, _now());
+        WorkerCondition condition;
+        int? exitCode;
+        string boot;
+        try
+        {
+            (condition, exitCode) = await _workers.InspectAsync(wake, _now());
+            boot = condition is WorkerCondition.Starting or WorkerCondition.Running ? "" : await _workers.BootAsync(wake);
+            Tell($"look:{wake.Key}", null);
+        }
+        catch (Exception ex) when (ex is InvalidOperationException or TimeoutException or IOException)
+        {
+            Tell($"look:{wake.Key}", $"{wake.Key}: cannot see how the worker is: {ex.Message}");
+            return;
+        }
         if (condition is WorkerCondition.Starting or WorkerCondition.Running) return;
 
         if (exitCode is { } code and < 129)
@@ -291,7 +319,7 @@ public sealed class ThreadLane(
 
         // Killed, not ended. The agent lives in its own tmux and can still be there, so the same
         // generation is started again and attaches to it.
-        if (wake.BootId != ThreadLaneMachine.BootId())
+        if (wake.BootId != boot)
         {
             End(wake, "failure", "host_restarted", exitCode);
             return;
@@ -352,6 +380,7 @@ public sealed class ThreadLane(
         wake.ExitCode = exitCode;
         state.Save(wake);
         File.Delete(state.SpecPath(wake));
+        _workers.Release(wake);
         log($"{wake.Key}: ended, {reason}{(exitCode is null ? "" : $" (exit code {exitCode})")}");
     }
 
@@ -385,6 +414,7 @@ public sealed class ThreadLane(
         ForgetTold($"patch:{wake.Key}", []);
         ForgetTold($"grant:{wake.Key}", []);
         ForgetTold($"list:{wake.Key}", []);
+        ForgetTold($"look:{wake.Key}", []);
         _wakes.Remove(wake);
         state.Forget(wake);
     }
@@ -418,7 +448,7 @@ public sealed class ThreadLane(
                 .Select(a => $"{a} ({_agents.FirstOrDefault(p => p.Kind == a)?.Reason ?? "not installed"})").ToList();
             Tell("agents", unready.Count == 0 ? null : $"not ready: {string.Join(", ", unready)}");
         }
-        catch (TimeoutException ex) when (_agents.Count > 0)
+        catch (Exception ex) when (ex is TimeoutException or IOException && _agents.Count > 0)
         {
             // A machine that is too busy to answer says nothing about its agents. Forgetting them
             // would stop every wake until a later round gets an answer.
@@ -433,6 +463,11 @@ public sealed class ThreadLane(
 
     private async Task<List<AgenticsRunnerRegistration>> RegisterAsync(ThreadLanePolicy policy, CancellationToken ct)
     {
+        if (runner is not null)
+        {
+            _projects.TryAdd($"{runner.Registration.Owner}/{runner.Registration.Project}", new ProjectState());
+            return [runner.Registration];
+        }
         var saved = await state.Registrations.ListRegistrationsAsync();
         var usable = new List<AgenticsRunnerRegistration>();
         var address = serverOverride ?? policy.Server;
@@ -498,6 +533,8 @@ public sealed class ThreadLane(
         var agents = policy.Agents.Select(kind =>
         {
             var probed = _agents.FirstOrDefault(a => a.Kind == kind);
+            if (runner is not null && _source is null) return new HostAgent(kind, null, false, "not looked for yet");
+            if (_source is not null && runner?.RefuseSource(_source) is { } refused) return new HostAgent(kind, probed?.Version, false, refused);
             return policy.Remote
                 ? new HostAgent(kind, probed?.Version, probed?.Ready ?? false, probed is null ? "not installed" : ThreadLaneNames.HidePaths(probed.Reason))
                 : new HostAgent(kind, probed?.Version, false, "remote input is switched off on this machine");
@@ -509,7 +546,8 @@ public sealed class ThreadLane(
             policy.Workspaces.Select(w => new HostWorkspace(w.Key, w.Value.Label ?? w.Key)).ToList(),
             agents,
             policy.AwakeLimit,
-            Awake);
+            Awake,
+            runner is null ? null : "runner");
 
         var project = _projects[$"{registration.Owner}/{registration.Project}"];
         var fingerprint = JsonSerializer.Serialize(report);
@@ -518,9 +556,21 @@ public sealed class ThreadLane(
         var key = $"report:{registration.Owner}/{registration.Project}";
         try
         {
-            await platform.ReportHostAsync(registration, report, ct);
+            var reply = await platform.ReportHostAsync(registration, report, ct);
             (project.LastReport, project.LastReportAt) = (fingerprint, _now());
             Tell(key, null);
+            if (runner is null) return;
+            if (_source is null) log("threads are on for this project");
+            _source = reply.Source ?? "none";
+            await _workers.ArchivedAsync(reply.Archived, _wakes, ct);
+        }
+        catch (ThreadLanePlatformException ex) when (runner is not null && !ex.IsTransient)
+        {
+            // Not found is the ordinary answer: threads are off for most projects.
+            Tell(key, ex.Status == HttpStatusCode.NotFound ? null : $"no threads for this project: {ex.Message}");
+            if (_source is not null) log("threads are no longer on for this project");
+            _source = null;
+            _offUntil = _now() + OffInterval;
         }
         catch (Exception ex) when (IsPlatformTrouble(ex))
         {
@@ -547,7 +597,7 @@ public sealed class ThreadLane(
     }
 
     private async Task<AgenticsRunnerRegistration?> FindRegistrationAsync(ThreadWakeRecord wake) =>
-        (await state.Registrations.ListRegistrationsAsync()).FirstOrDefault(r => IsFor(r, wake.Owner, wake.Project));
+        runner?.Registration ?? (await state.Registrations.ListRegistrationsAsync()).FirstOrDefault(r => IsFor(r, wake.Owner, wake.Project));
 
     private static bool IsFor(AgenticsRunnerRegistration r, string owner, string project) =>
         string.Equals(r.Owner, owner, StringComparison.OrdinalIgnoreCase)

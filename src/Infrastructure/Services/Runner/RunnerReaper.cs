@@ -419,6 +419,9 @@ public class RunnerReaper : IRunnerReaper
     /// </summary>
     private async Task<bool> RemoveVolumeAsync(string volume, List<string> failures, CancellationToken cancellationToken)
     {
+        // No plan has one in it. This is the last line before the only copy of somebody's work.
+        if (volume.StartsWith(Threads.ThreadVolumes.NamePrefix, StringComparison.Ordinal)) return false;
+
         var result = await RunAsync($"volume rm {volume}", cancellationToken);
         if (result.ExitCode == 0)
         {

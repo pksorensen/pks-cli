@@ -13,7 +13,7 @@ namespace PKS.CLI.Tests.Services.Runner.Threads;
 [SupportedOSPlatform("linux")]
 internal sealed class ThreadLaneFixture : IDisposable
 {
-    private const string Vibecast = """
+    internal const string Vibecast = """
         #!/bin/sh
         here=$(dirname "$0")
         case "$1 $2" in
