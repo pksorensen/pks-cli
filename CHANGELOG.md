@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.42.1](https://github.com/pksorensen/pks-cli/compare/v7.42.0...v7.42.1) (2026-12-27)
+
+
+### Bug Fixes
+
+* **runner:** a request that times out no longer stops the runner ([b161dbc](https://github.com/pksorensen/pks-cli/commit/b161dbc14c977b697919efb3ffffa002b22f19b8))
+* **runner:** a request that times out no longer stops the runner ([2465a92](https://github.com/pksorensen/pks-cli/commit/2465a92204c8a05e960b8b2d22f3b40b33fbd448))
+
 ## [7.42.0](https://github.com/pksorensen/pks-cli/compare/v7.41.0...v7.42.0) (2026-12-27)
 
 
