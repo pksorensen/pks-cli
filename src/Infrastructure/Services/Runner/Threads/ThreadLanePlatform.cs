@@ -47,7 +47,8 @@ public sealed record WakeGrant(
     string? Effort,
     string? PermissionPolicy);
 
-public sealed record HostAgent(string Kind, string? Version, bool Ready, string? Reason);
+/// <param name="Models">vibecast's own list, passed on as it is. See <see cref="ThreadModels"/>.</param>
+public sealed record HostAgent(string Kind, string? Version, bool Ready, string? Reason, JsonElement? Models = null);
 
 public sealed record HostWorkspace(string Key, string Label);
 

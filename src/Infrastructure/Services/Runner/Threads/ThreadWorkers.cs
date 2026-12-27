@@ -141,7 +141,8 @@ public sealed class ThreadWorkers(ThreadLaneState state) : IThreadMachine
                 ThreadLanePlatform.Text(a, "kind")!,
                 ThreadLanePlatform.Text(a, "version"),
                 ThreadLanePlatform.Get(a, "ready")?.ValueKind == JsonValueKind.True,
-                ThreadLanePlatform.Text(a, "reason")))
+                ThreadLanePlatform.Text(a, "reason"),
+                ThreadModels.Read(a)))
             .ToList();
 
     internal static IEnumerable<JsonElement> Items(JsonElement root, params string[] names)

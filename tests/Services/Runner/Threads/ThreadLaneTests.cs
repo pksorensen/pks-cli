@@ -19,6 +19,33 @@ public class ThreadLaneTests
         (string)JsonNode.Parse(File.ReadAllText(Path.Combine(f.StateDir, "lane", "host.json")))!["secret"]!;
 
     [Fact]
+    public async Task The_models_of_an_agent_reach_the_platform_unchanged()
+    {
+        using var f = new ThreadLaneFixture();
+        async Task<JsonObject> Report(string models)
+        {
+            File.WriteAllText(Path.Combine(f.Root, "probe.json"), $$"""{"agents":[{"kind":"fake","version":"1.0","ready":true{{models}}}]}""");
+            f.Now += ThreadLane.ProbeInterval;
+            await f.Start().PassAsync(None);
+            return JsonNode.Parse(f.Platform.CallsTo("threads/hosts")[^1].Body)!["agents"]![0]!.AsObject();
+        }
+
+        const string list = """[{"id":"a","label":"A","efforts":["low","high"],"defaultEffort":"low"},{"id":"b","efforts":[]},{"id":"c"}]""";
+        (await Report($",\"models\":{list}"))["models"]!.ToJsonString().Should().Be(list);
+        (await Report(""","models":[]"""))["models"]!.ToJsonString().Should().Be("[]");
+
+        foreach (var none in new[] { "", ""","models":"all" """ })
+        {
+            var agent = await Report(none);
+            agent.ContainsKey("models").Should().BeFalse("unknown is not the same as none");
+            ((bool)agent["ready"]!).Should().BeTrue();
+        }
+
+        f.WritePolicy(remote: false);
+        (await Report($",\"models\":{list}"))["models"]!.ToJsonString().Should().Be(list, "an agent that may not be used now still has them");
+    }
+
+    [Fact]
     public async Task One_limit_holds_across_projects_and_the_next_wake_follows_when_a_slot_is_free()
     {
         using var f = new ThreadLaneFixture(awakeLimit: 1);

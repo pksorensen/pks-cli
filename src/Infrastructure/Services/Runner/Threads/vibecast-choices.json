@@ -1,0 +1,73 @@
+{
+  "vibecast": "0.1.42",
+  "agents": [
+    {
+      "kind": "claude",
+      "models": [
+        {
+          "id": "fable",
+          "label": "Fable",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "opus",
+          "label": "Opus",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "sonnet",
+          "label": "Sonnet",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        },
+        {
+          "id": "haiku",
+          "label": "Haiku",
+          "efforts": [
+            "low",
+            "medium",
+            "high",
+            "xhigh",
+            "max"
+          ]
+        }
+      ]
+    },
+    {
+      "kind": "fake",
+      "models": [
+        {
+          "id": "fake-large",
+          "label": "Fake Large",
+          "efforts": [
+            "low",
+            "high"
+          ],
+          "defaultEffort": "low"
+        },
+        {
+          "id": "fake-small",
+          "label": "Fake Small",
+          "efforts": []
+        }
+      ]
+    }
+  ]
+}

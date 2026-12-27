@@ -534,10 +534,10 @@ public sealed class ThreadLane(
         {
             var probed = _agents.FirstOrDefault(a => a.Kind == kind);
             if (runner is not null && _source is null) return new HostAgent(kind, null, false, "not looked for yet");
-            if (_source is not null && runner?.RefuseSource(_source) is { } refused) return new HostAgent(kind, probed?.Version, false, refused);
+            if (_source is not null && runner?.RefuseSource(_source) is { } refused) return new HostAgent(kind, probed?.Version, false, refused, probed?.Models);
             return policy.Remote
-                ? new HostAgent(kind, probed?.Version, probed?.Ready ?? false, probed is null ? "not installed" : ThreadLaneNames.HidePaths(probed.Reason))
-                : new HostAgent(kind, probed?.Version, false, "remote input is switched off on this machine");
+                ? new HostAgent(kind, probed?.Version, probed?.Ready ?? false, probed is null ? "not installed" : ThreadLaneNames.HidePaths(probed.Reason), probed?.Models)
+                : new HostAgent(kind, probed?.Version, false, "remote input is switched off on this machine", probed?.Models);
         }).ToList();
         var report = new HostReport(
             state.Host.HostId,

@@ -30,6 +30,11 @@ A workspace that cannot be made is tried again after 1, 5 and 15 minutes. Then t
 `workspace_not_ready`. When a thread is archived its container is stopped. Nothing is removed: the
 volume may hold work that was never pushed.
 
+The runner also tells the platform which models each agent can use, as `vibecast agents choices`
+prints them. The list ships with the runner, so it is there before the first thread. Change the
+vibecast that threads run with by `scripts/pin-vibecast.sh X.Y.Z`: it sets the version and writes the
+list that belongs to it.
+
 **Cleaning up:** `pks` leaves thread containers and volumes alone, but docker does not. A
 machine-wide `docker system prune` or `docker volume prune -a` removes them if their container is
 stopped. Exclude them with `--filter label!=pks.agentics.thread`.

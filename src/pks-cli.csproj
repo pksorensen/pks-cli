@@ -112,6 +112,7 @@
 
   <ItemGroup>
     <EmbeddedResource Include="Infrastructure\Resources\bootstrap.Dockerfile"/>
+    <EmbeddedResource Include="Infrastructure\Services\Runner\Threads\vibecast-choices.json" LogicalName="vibecast-choices.json"/>
     <!-- The AppHost half of `pks aspire run`. It ships as the NuGet package
          Agentics.Extensions.Aspire.Declare, and `pks aspire init` adds a reference to it;
          this copy is the source escape hatch, `pks aspire init` with the source flag, for

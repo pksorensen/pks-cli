@@ -58,8 +58,9 @@ public interface IThreadContainerSetup
 public sealed class ThreadContainerWorkers(
     ThreadLaneState state, IThreadContainerSetup setup, Action<string> log, Func<DateTimeOffset>? clock = null) : IThreadMachine
 {
-    /// <summary>The first released version with every command the lane uses that has been tried with it.</summary>
-    public const string VibecastVersion = "0.1.41";
+    /// <summary>The first released version with every command the lane uses that has been tried with it.
+    /// Set by scripts/pin-vibecast.sh, which also writes the list of models that belongs to it.</summary>
+    public const string VibecastVersion = "0.1.42";
 
     private const string PrivateFolder = ThreadVolumes.PrivateFolder;
 
@@ -92,6 +93,9 @@ public sealed class ThreadContainerWorkers(
     }
 
     public string StateDir => $"{PrivateFolder}/state";
+
+    /// <summary>Replaced in tests, so that they do not change with the pin.</summary>
+    internal IReadOnlyDictionary<string, JsonElement> Pinned { get; init; } = ThreadModels.Pinned;
 
     /// <summary>Prints the path of the binary. Replaced in tests, which have no network.</summary>
     internal string InstallScript { get; init; } = $$"""
@@ -375,16 +379,16 @@ public sealed class ThreadContainerWorkers(
     }
 
     /// <summary>Asked in a thread's container when there is one. Before that, all that can be known is
-    /// whether the project has a login.</summary>
+    /// whether the project has a login, and which models the pinned vibecast has.</summary>
     public async Task<List<HostAgent>> ProbeAgentsAsync(string binary, CancellationToken ct)
     {
         if ((await RunningAsync(ct)).FirstOrDefault() is { } place)
         {
             using var document = JsonDocument.Parse(await UserAsync(place, "exec \"$1\" agents probe --json", place.Vibecast));
-            return ThreadWorkers.ReadAgents(document.RootElement);
+            return ThreadModels.Complete(ThreadWorkers.ReadAgents(document.RootElement), Pinned);
         }
         var signedIn = await setup.IsSignedInAsync(ct);
-        return [new HostAgent("claude", null, signedIn, signedIn ? null : "Claude is not signed in on this runner")];
+        return ThreadModels.Complete([new HostAgent("claude", null, signedIn, signedIn ? null : "Claude is not signed in on this runner")], Pinned);
     }
 
     private async Task<List<ThreadContainer>> RunningAsync(CancellationToken ct)
