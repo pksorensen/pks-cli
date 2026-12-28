@@ -1241,6 +1241,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             availableCapabilities.Add(ChatSessionCapability);
             availableCapabilities.Add(DevAgentSessionCapability);
             availableCapabilities.Add(CodeStepCapability);
+            availableCapabilities.Add(ThreadTurnsCapability);
         }
         availableCapabilities.Add("chat-llm:v1");
         availableCapabilities.Add("git:push");
@@ -1439,6 +1440,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             // code-step:v1 runs in the same spawned devcontainer as alp_operator (never in
             // --inprocess, which has no container to run it in).
             caps.Add(CodeStepCapability);
+            // Ends the job with the agent's turn and keeps the task's files in a volume for the next one.
+            caps.Add(ThreadTurnsCapability);
         }
 
         if (!string.IsNullOrEmpty(chatLlmBackendUrl))
@@ -1520,7 +1523,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 // A profile saved before code_step existed lists alp_operator but not code-step:v1.
                 // code_step is the same container path, so it follows alp_operator rather than
                 // being silently stripped.
-                || (c == CodeStepCapability && capabilityOverride.Contains("alp_operator", StringComparer.OrdinalIgnoreCase))).ToList();
+                || (c is CodeStepCapability or ThreadTurnsCapability && capabilityOverride.Contains("alp_operator", StringComparer.OrdinalIgnoreCase))).ToList();
 
         // mcp_task (customers/famai/docs/mcp-task-protocol.md): mcp-task:v1 + mcp-server:<name> only
         // while the host allowlist file exists and parses. Added AFTER the operator override on
@@ -2127,7 +2130,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             ["pks.agentics.runner-instance"] = _runnerInstanceId,
         };
         if (!string.IsNullOrEmpty(taskId))
+        {
             spawnOptions.IdLabels["pks.agentics.task"] = taskId;
+            spawnOptions.PersistentVolume = true;
+            spawnOptions.VolumeName = TaskVolumes.NameFor(fingerprint);
+            spawnOptions.VolumeLabels = new Dictionary<string, string> { [TaskVolumes.Label] = taskId };
+        }
 
         // Plugins are no longer a Docker volume per ADR 0003 — they're files inside the container
         // at $HOME/.alp/plugins/, swapped on every job dispatch (after the container is up).
@@ -2150,6 +2158,22 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         }
         else
         {
+            // The task's container from before this runner started is bound to that process's
+            // sockets and token, so it cannot be used again, and two containers may not work in the
+            // same files. Its volume stays, and the new container continues on it.
+            if (spawnOptions.PersistentVolume)
+            {
+                foreach (var old in await FindContainersOnVolumeAsync(spawnOptions.VolumeName!))
+                {
+                    if (!await RemoveContainerByIdAsync(old))
+                    {
+                        ctx.FailureMessage = $"the task's previous container {old[..Math.Min(12, old.Length)]} could not be removed";
+                        return true;
+                    }
+                    _console.MarkupLine($"[green]Continuing the task's workspace[/] in a new container (replaces {old[..Math.Min(12, old.Length)]})");
+                }
+            }
+
             // Detect orphaned containers from a previous runner instance — log a hint, don't auto-remove.
             var orphanId = await FindContainerByLabelAsync($"pks.agentics.fingerprint={fingerprint}");
             if (orphanId != null)
@@ -2509,7 +2533,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
         // 7. Build and write a launch script into the container to avoid shell quoting issues
         var vibecastTmux = $"vibecast-{job.Id[..8]}";
-        var defaultAppendPrompt = "When you have completed the assigned task, use the stop_broadcast MCP tool " +
+        // A job that is one turn ends when the agent stops, so the agent has nothing to call.
+        var endWithTurn = job.AgentDef?.OperatorConfig?.EndWithTurn == true;
+        var defaultAppendPrompt = endWithTurn ? "" : "When you have completed the assigned task, use the stop_broadcast MCP tool " +
             "with a message summarizing what you accomplished and conclusion success. " +
             "If you encounter an unrecoverable error, call stop_broadcast with conclusion failure and describe the issue.";
         var appendPrompt = !string.IsNullOrWhiteSpace(job.AgentDef?.AppendSystemPrompt)
@@ -2556,7 +2582,16 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // workspace and doesn't walk past it, and (2) doesn't TUI-prompt for permission on every
         // settings.local.json write. Mirrors the in-process pre-flight at line 2071-2128.
         var workspaceClaudeDir = $"{workspaceFolder}/.claude";
-        await WriteContainerFileAsync($"{workspaceClaudeDir}/settings.json", "{}\n");
+        // A job that continues a conversation keeps what the agent and the user have there by now.
+        var continues = !string.IsNullOrEmpty(job.AgentDef?.ResumeSessionId);
+        var quotedWorkspace = workspaceFolder.Replace("'", "'\\''");
+        var keepSettings = continues && (await _spawnerService.ExecInContainerAsync(containerId,
+            $"test -e '{quotedWorkspace}/.claude/settings.json'", timeoutSeconds: 30)).ExitCode == 0;
+        if (!keepSettings)
+            await WriteContainerFileAsync($"{workspaceClaudeDir}/settings.json", "{}\n");
+        // The workspace outlives the job, so the last job's signal would end this one at once.
+        await _spawnerService.ExecInContainerAsync(containerId,
+            $"rm -f '{quotedWorkspace}/.task-complete'", timeoutSeconds: 30);
         // No Write(.claude/**) rule: Claude Code refuses it on startup ("not matched by file
         // permission checks — only Edit(path) rules are"), so it was a no-op that cost a
         // warning on every job. Edit(.claude/**) already covers writing these files.
@@ -2617,6 +2652,11 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // invisible to another. A fixed path is the same for root, node and vscode alike.
         scriptLines.AppendLine(
             $"export CLAUDE_CONFIG_DIR=${{CLAUDE_CONFIG_DIR:-{ClaudeCredentialVolumes.MountTarget}}}");
+        // VIBECAST_HOME is per job, so an agent that keeps its conversation there (codex) forgets
+        // it between two jobs on one task. This folder is per task and on the same volume as
+        // claude's conversations, so every agent can be resumed for equally long.
+        if (ClaudeCredentialVolumes.AgentStateDir(job.AgentDef?.TaskId) is { } agentStateDir)
+            scriptLines.AppendLine($"export VIBECAST_AGENT_STATE_DIR={agentStateDir}");
         // AGENTIC_SERVER is deprecated, kept for backwards compat. operatorConfig.serverUrl (embedded
         // ALP) replaces the derived bare host:port with a full URL; absent, the lines are unchanged.
         var operatorServerUrl = job.AgentDef?.OperatorConfig?.ServerUrl;
@@ -2675,6 +2715,19 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var codexBaseUrl = Environment.GetEnvironmentVariable("VIBECAST_CODEX_BASE_URL");
         if (!string.IsNullOrEmpty(codexBaseUrl))
             scriptLines.AppendLine($"export VIBECAST_CODEX_BASE_URL='{codexBaseUrl}'");
+        // No key of its own: codex reaches the runner's Foundry login through the same proxy as the
+        // other tools, with a token that is only good for this job.
+        var codexIsAgent = string.Equals(job.AgentDef?.OperatorConfig?.Agent?.Trim(), "codex", StringComparison.OrdinalIgnoreCase);
+        if (codexIsAgent && string.IsNullOrEmpty(codexBaseUrl)
+            && !scriptLines.ToString().Contains("export OPENAI_API_KEY=", StringComparison.Ordinal)
+            && agenticsProxyOptions.AllowedHosts.Keys.FirstOrDefault(h => h.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase)) is { } codexHost)
+        {
+            var codexBridgePath = $"{vibecastHome}/codex-bridge.js";
+            await WriteContainerFileAsync(codexBridgePath, SocketBridgeScript(CodexBridgePort, "/var/run/pks-agentics/proxy.sock"));
+            scriptLines.AppendLine($"node {codexBridgePath} > {vibecastHome}/codex-bridge.log 2>&1 &");
+            scriptLines.AppendLine($"export OPENAI_API_KEY='{agenticsProxy.IssueToken(codexHost, ["/openai/v1/responses"])}'");
+            scriptLines.AppendLine($"export VIBECAST_CODEX_BASE_URL='http://127.0.0.1:{CodexBridgePort}/openai/v1'");
+        }
 
         // If a vibecast binary was embedded at build time (local dev only, -p:EmbedVibecast=true),
         // extract it into the container and point VIBECAST_BIN at it so the hooks also pick it up.
@@ -2701,6 +2754,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
         // Tell vibecast it's running as a job (used for behaviour gating in vibecast itself).
         scriptLines.AppendLine("export AGENTICS_JOB_MODE=1");
+        if (endWithTurn)
+            scriptLines.AppendLine("export AGENTICS_END_WITH_TURN=1");
 
         // Kind A chat-session:v1 (external/alp-spec/2026-03-30-draft/spec/13-chat.md): tells the
         // container's vibecast (Operator) to open its Chat Channel for this job's main pane. vibecast
@@ -2740,19 +2795,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // NOTE: must NOT live under /tmp — dind remounts /tmp as tmpfs, and Docker's archive
         // endpoint silently fails to write there (see ADR 0006). $vibecastHome is overlay-backed.
         var otlpBridgePath = $"{vibecastHome}/otlp-bridge.js";
-        const string otlpBridgeJs = @"const net = require('net');
-const TCP_PORT = 4318;
-const SOCK = '/var/run/pks-otlp/otlp.sock';
-const server = net.createServer((client) => {
-  const upstream = net.createConnection(SOCK);
-  client.pipe(upstream);
-  upstream.pipe(client);
-  upstream.on('error', () => { try { client.destroy(); } catch (_) {} });
-  client.on('error', () => { try { upstream.destroy(); } catch (_) {} });
-});
-server.on('error', (e) => { console.error('otlp-bridge:', e.message); process.exit(1); });
-server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:' + TCP_PORT + ' -> ' + SOCK));
-";
+        var otlpBridgeJs = SocketBridgeScript(4318, "/var/run/pks-otlp/otlp.sock");
         await WriteContainerFileAsync(otlpBridgePath, otlpBridgeJs);
         scriptLines.AppendLine($"node {otlpBridgePath} > {vibecastHome}/otlp-bridge.log 2>&1 &");
 
@@ -2952,6 +2995,16 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
             var agentCheck = await _spawnerService.ExecInContainerAsync(containerId,
                 $"bash -c 'which {agentBinary} && echo agent-ok || echo agent-missing'", timeoutSeconds: 10, user: agentUser);
             agentCheckOutput = agentCheck.Output;
+            // Most project containers are made for claude. codex is one npm package, so install it
+            // rather than fail a task that asked for it.
+            if (agentBinary == "codex" && agentCheckOutput.Contains("agent-missing"))
+            {
+                _console.MarkupLine("[cyan]Installing codex in the container...[/]");
+                var install = await _spawnerService.ExecInContainerAsync(containerId,
+                    "bash -c '(npm install -g @openai/codex || sudo -n npm install -g @openai/codex) >&2; which codex && echo agent-ok || echo agent-missing'",
+                    timeoutSeconds: 240, user: agentUser);
+                agentCheckOutput = install.Output;
+            }
         }
         // The base is either today's derived {scheme}://{host:port} or a serverUrl that passed
         // ValidOperatorServerUrl, whose shape allows no quote, whitespace or shell metacharacter —
@@ -3449,6 +3502,8 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
         // The agent's own pane. Vibecast names it "main"; the info/help panes exist either way, so
         // their presence proves nothing. If "main" never appears, the agent never started.
         var agentPaneSeen = false;
+        // Someone is waiting to write the next message, so notice the end of a turn quickly.
+        var waitStep = TimeSpan.FromSeconds(endWithTurn ? 4 : 30);
         while (DateTime.UtcNow - startTime < maxTimeout && !ct.IsCancellationRequested)
         {
             // Check tmux session
@@ -3584,7 +3639,7 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
                 // Embedded ALP: a cancelled wait still owes the controller a completion PATCH, so
                 // the cancellation ends the wait instead of unwinding the whole job. agentics.dk
                 // jobs keep the old behaviour (the exception propagates, no PATCH).
-                try { await Task.Delay(30_000, ct); }
+                try { await Task.Delay(waitStep, ct); }
                 catch (OperationCanceledException) when (ct.IsCancellationRequested)
                 {
                     waitEndReason = "cancelled";
@@ -3593,7 +3648,7 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
             }
             else
             {
-                await Task.Delay(30_000, ct);
+                await Task.Delay(waitStep, ct);
             }
         }
 
@@ -5778,7 +5833,8 @@ server.listen(TCP_PORT, '127.0.0.1', () => console.log('otlp-bridge: 127.0.0.1:'
             // Reset HOME to the real user home (runner overrides HOME for its own config isolation)
             // so that Claude Code finds its settings in ~/.claude/
             var realHome = await GetRealHomeDirectoryAsync(ct);
-            var defaultAppendPrompt = "When you have completed the assigned task, use the stop_broadcast MCP tool with a message summarizing what you accomplished and conclusion 'success'. If you encounter an unrecoverable error, call stop_broadcast with conclusion 'failure' and describe the issue.";
+            var endWithTurn = job.AgentDef?.OperatorConfig?.EndWithTurn == true;
+            var defaultAppendPrompt = endWithTurn ? "" : "When you have completed the assigned task, use the stop_broadcast MCP tool with a message summarizing what you accomplished and conclusion 'success'. If you encounter an unrecoverable error, call stop_broadcast with conclusion 'failure' and describe the issue.";
             var appendPrompt = !string.IsNullOrWhiteSpace(job.AgentDef?.AppendSystemPrompt)
                 ? job.AgentDef.AppendSystemPrompt + "\n\n" + defaultAppendPrompt
                 : defaultAppendPrompt;
@@ -6080,7 +6136,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             if (!string.IsNullOrEmpty(openaiKeyInProc))
                 anthropicEnv += $" OPENAI_API_KEY='{openaiKeyInProc}'";
 
-            startPsi.ArgumentList.Add($"cd {jobWorkTree} && HOME={realHome} VIBECAST_HOME={vibecastHome} VIBECAST_BIN={vibecastBin} AGENTICS_SERVER={agenticServer} AGENTIC_SERVER={agenticServer} AGENTICS_PROJECT={registration.Owner}/{registration.Project} AGENTICS_JOB_ID={job.Id} AGENTICS_TOKEN={ShellSingleQuote(registration.Token)} AGENTICS_OWNER='{registration.Owner}' AGENTICS_PROJECT_NAME='{registration.Project}' AGENTICS_BASE_URL='{agenticsBaseUrl}' AGENTICS_JOB_MODE=1{keyboardPinEnv}{initialPromptEnv}{appendPromptEnv}{stageGitEnv}{extraPluginsEnv}{traceparentEnv}{resumeEnv}{autoGitEnv}{autoApproveEnv}{disableBackgroundTasksEnv}{disable1mContextEnv}{modelEnv}{modelTierEnv}{effortEnv}{agentEnv}{broadcastEnv}{subagentSuffixEnv}{broadcastIdEnv}{chatSessionEnv}{allowedDirsEnv}{claudeConfigDirEnv}{otelEnv}{agenticsProxyEnv}{anthropicEnv} {vibecastBin}{vibecastLogRedirect}");
+            startPsi.ArgumentList.Add($"cd {jobWorkTree} && HOME={realHome} VIBECAST_HOME={vibecastHome} VIBECAST_BIN={vibecastBin} AGENTICS_SERVER={agenticServer} AGENTIC_SERVER={agenticServer} AGENTICS_PROJECT={registration.Owner}/{registration.Project} AGENTICS_JOB_ID={job.Id} AGENTICS_TOKEN={ShellSingleQuote(registration.Token)} AGENTICS_OWNER='{registration.Owner}' AGENTICS_PROJECT_NAME='{registration.Project}' AGENTICS_BASE_URL='{agenticsBaseUrl}' AGENTICS_JOB_MODE=1{(endWithTurn ? " AGENTICS_END_WITH_TURN=1" : "")}{keyboardPinEnv}{initialPromptEnv}{appendPromptEnv}{stageGitEnv}{extraPluginsEnv}{traceparentEnv}{resumeEnv}{autoGitEnv}{autoApproveEnv}{disableBackgroundTasksEnv}{disable1mContextEnv}{modelEnv}{modelTierEnv}{effortEnv}{agentEnv}{broadcastEnv}{subagentSuffixEnv}{broadcastIdEnv}{chatSessionEnv}{allowedDirsEnv}{claudeConfigDirEnv}{otelEnv}{agenticsProxyEnv}{anthropicEnv} {vibecastBin}{vibecastLogRedirect}");
 
             var startProc = Process.Start(startPsi);
             if (startProc != null)
@@ -7659,6 +7715,38 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         catch { return false; }
     }
 
+    private const int CodexBridgePort = 4319;
+
+    /// <summary>Node script that lets a tool which only speaks TCP reach a socket mounted in the container.</summary>
+    internal static string SocketBridgeScript(int port, string socket) => $$"""
+        const net = require('net');
+        const server = net.createServer((client) => {
+          const upstream = net.createConnection('{{socket}}');
+          client.pipe(upstream);
+          upstream.pipe(client);
+          upstream.on('error', () => { try { client.destroy(); } catch (_) {} });
+          client.on('error', () => { try { upstream.destroy(); } catch (_) {} });
+        });
+        server.on('error', (e) => { console.error('bridge:', e.message); process.exit(1); });
+        server.listen({{port}}, '127.0.0.1', () => console.log('bridge: 127.0.0.1:{{port}} -> {{socket}}'));
+        """;
+
+    /// <summary>The containers that mount a volume, stopped ones included: those can be started again.</summary>
+    private static async Task<IReadOnlyList<string>> FindContainersOnVolumeAsync(string volumeName)
+    {
+        var psi = new ProcessStartInfo("docker", ["ps", "-a", "--filter", $"volume={volumeName}", "--format", "{{.ID}}"])
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+        using var proc = Process.Start(psi) ?? throw new InvalidOperationException("docker did not start");
+        var output = await proc.StandardOutput.ReadToEndAsync();
+        await proc.WaitForExitAsync();
+        // Not an empty list: the caller would then put a second container on the same files.
+        if (proc.ExitCode != 0) throw new InvalidOperationException($"docker ps exited with {proc.ExitCode}");
+        return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
     private static async Task<string?> FindContainerByLabelAsync(string labelFilter)
         => await FindContainerByLabelsAsync(labelFilter);
 
@@ -8158,6 +8246,9 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     {
         public bool AutoApproveImageUploads { get; set; }
         public bool DisableBackgroundTasks { get; set; }
+        /// <summary>The job is one turn of a longer conversation: it ends when the agent stops, and
+        /// the agent's answer is its result. Exported as AGENTICS_END_WITH_TURN.</summary>
+        public bool EndWithTurn { get; set; }
         /// <summary>
         /// Opt-in to Claude Sonnet's 1M-token context window. Resolved server-side
         /// from the station / assembly-line settings. When false (default), the runner

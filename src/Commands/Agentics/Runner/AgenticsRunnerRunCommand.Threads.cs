@@ -13,6 +13,10 @@ namespace PKS.Commands.Agentics.Runner;
 /// </summary>
 public partial class AgenticsRunnerRunCommand
 {
+    /// <summary>A job may end with the agent's turn, and the next one finds the task's files again. The server only
+    /// gives a thread's jobs to a runner that says so.</summary>
+    internal const string ThreadTurnsCapability = "thread-turns:v1";
+
     internal const string MaxThreadsVariable = "PKS_THREADS_MAX";
 
     /// <summary>Why this runner has no thread side, or null.</summary>

@@ -330,9 +330,6 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                         options.CredentialSocketPath);
 
                     _logger.LogInformation("Repository cloned into volume");
-
-                    if (options.PersistentVolume)
-                        await ExecuteInBootstrapAsync(bootstrapContainer.ContainerId, $"touch {ClonedMarker}", timeoutSeconds: 30);
                 }
                 else if (options.CopySourceFiles)
                 {
@@ -347,6 +344,10 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
 
                     _logger.LogInformation("Files copied to volume");
                 }
+
+                // Also for a project without a repository: an unmarked volume is emptied next time.
+                if (options.PersistentVolume)
+                    await ExecuteInBootstrapAsync(bootstrapContainer.ContainerId, $"touch {ClonedMarker}", timeoutSeconds: 30);
 
                 // Step 6b: Ensure .devcontainer/devcontainer.json exists in the volume.
                 // Resolution order: InlineDevcontainerFiles → DevcontainerTemplate (NuGet render)
@@ -801,12 +802,14 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         };
     }
 
-    /// <summary>An agent thread's volume holds work that exists nowhere else, so nothing here may remove it.</summary>
-    private async Task<bool> BelongsToThreadAsync(string volumeName)
+    /// <summary>The volume of a thread or a task can hold work that exists nowhere else, so a start
+    /// that failed may not remove it.</summary>
+    private async Task<bool> OutlivesItsContainerAsync(string volumeName)
     {
         if (volumeName.StartsWith(ThreadVolumes.NamePrefix, StringComparison.Ordinal)) return true;
         var volume = await _dockerClient.Volumes.InspectAsync(volumeName);
-        return volume?.Labels?.ContainsKey(ThreadVolumes.Label) == true;
+        return volume?.Labels is { } labels
+            && (labels.ContainsKey(ThreadVolumes.Label) || labels.ContainsKey(TaskVolumes.Label));
     }
 
     /// <inheritdoc/>
@@ -828,9 +831,9 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             {
                 try
                 {
-                    if (await BelongsToThreadAsync(volumeName))
+                    if (await OutlivesItsContainerAsync(volumeName))
                     {
-                        _logger.LogInformation("Kept Docker volume {VolumeName}: it belongs to an agent thread", volumeName);
+                        _logger.LogInformation("Kept Docker volume {VolumeName}: it outlives its container", volumeName);
                     }
                     else
                     {

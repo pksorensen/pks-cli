@@ -47,7 +47,7 @@ public sealed class AgenticsProxy : IAsyncDisposable
     /// <summary>Full path to the Unix socket file (null if no socket was created).</summary>
     public string? SocketPath { get; }
 
-    private sealed record CapabilityToken(string Host, string JobId, DateTimeOffset IssuedAt);
+    private sealed record CapabilityToken(string Host, string JobId, DateTimeOffset IssuedAt, HostPolicy? Policy = null);
 
     private static readonly HashSet<string> SkipHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -80,13 +80,16 @@ public sealed class AgenticsProxy : IAsyncDisposable
         builder.WebHost.UseSetting("suppressStatusMessages", "true");
         builder.WebHost.ConfigureKestrel(kestrel =>
         {
+            // codex sends its whole conversation, pictures included, with every call.
+            kestrel.Limits.MaxRequestBodySize = 256L * 1024 * 1024;
             kestrel.ListenLocalhost(port);
             if (socketPath != null)
                 kestrel.ListenUnixSocket(socketPath);
         });
         builder.Logging.ClearProviders();
         builder.Logging.SetMinimumLevel(LogLevel.None);
-        builder.Services.AddHttpClient("agentics-proxy");
+        builder.Services.AddHttpClient("agentics-proxy")
+            .ConfigureHttpClient(c => c.Timeout = Timeout.InfiniteTimeSpan); // a model may think for minutes
 
         _app = builder.Build();
 
@@ -182,6 +185,22 @@ public sealed class AgenticsProxy : IAsyncDisposable
         }));
     }
 
+    /// <summary>A token for a tool that can hold a key but not ask for one. It reaches only
+    /// <paramref name="paths"/> on <paramref name="host"/>, and dies with this proxy.</summary>
+    public string IssueToken(string host, IReadOnlyList<string> paths)
+    {
+        if (paths.Count == 0) throw new ArgumentException("name at least one path", nameof(paths));
+        var policy = _options.AllowedHosts[host];
+        var token = Convert.ToHexString(System.Security.Cryptography.RandomNumberGenerator.GetBytes(32));
+        _tokens[token] = new CapabilityToken(host, _options.JobId, DateTimeOffset.UtcNow, new HostPolicy
+        {
+            DeniedPaths = policy.DeniedPaths,
+            AllowedPaths = [.. paths],
+            TokenScope = policy.TokenScope,
+        });
+        return token;
+    }
+
     private async Task HandleTokenRequestAsync(HttpContext ctx)
     {
         var authHeader = ctx.Request.Headers["Authorization"].FirstOrDefault() ?? "";
@@ -242,7 +261,7 @@ public sealed class AgenticsProxy : IAsyncDisposable
             return;
         }
 
-        var policy = _options.AllowedHosts[tokenInfo.Host];
+        var policy = tokenInfo.Policy ?? _options.AllowedHosts[tokenInfo.Host];
         var path = ctx.Request.Path.Value ?? "/";
 
         if (!IsPathAllowed(policy, path))

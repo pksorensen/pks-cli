@@ -58,6 +58,35 @@ public class AgenticsProxyTests : IAsyncLifetime
         return doc.RootElement.GetProperty("token").GetString()!;
     }
 
+    [Theory]
+    [InlineData("/openai/v1/files")]
+    [InlineData("/openai/v1/responses/../files")]
+    public async Task AnIssuedToken_ReachesOnlyItsPaths(string path)
+    {
+        var token = _proxy.IssueToken("example.cognitiveservices.azure.com", ["/openai/v1/responses"]);
+        using var req = new HttpRequestMessage(HttpMethod.Post, ProxyUrl + path);
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var resp = await _http.SendAsync(req);
+
+        resp.StatusCode.Should().Be(HttpStatusCode.Forbidden);
+        _authMock.Verify(x => x.GetAccessTokenAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnIssuedToken_IsAcceptedOnItsPath()
+    {
+        _authMock.Setup(x => x.GetAccessTokenAsync(It.IsAny<string>(), It.IsAny<CancellationToken>())).ReturnsAsync((string?)null);
+        var token = _proxy.IssueToken("example.cognitiveservices.azure.com", ["/openai/v1/responses"]);
+        using var req = new HttpRequestMessage(HttpMethod.Post, $"{ProxyUrl}/openai/v1/responses");
+        req.Headers.Authorization = new AuthenticationHeaderValue("Bearer", token);
+
+        using var resp = await _http.SendAsync(req);
+
+        // Past the token and path checks: it stopped at the login, which this test leaves empty.
+        resp.StatusCode.Should().Be(HttpStatusCode.BadGateway);
+    }
+
     // ── Token endpoint ─────────────────────────────────────────────────────────
 
     [Fact]

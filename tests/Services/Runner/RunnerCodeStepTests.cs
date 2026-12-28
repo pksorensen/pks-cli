@@ -85,6 +85,17 @@ public class RunnerCodeStepTests
         caps.Should().NotContain("chat-session:v1");
     }
 
+    [Theory]
+    [InlineData(true, false, true)]
+    [InlineData(false, false, false)]
+    [InlineData(true, true, false)]
+    public async Task ThreadTurns_IsAdvertised_OnlyWhereATaskHasItsOwnContainer(bool dockerAvailable, bool inProcess, bool expected)
+    {
+        var caps = await Caps(CreateCommand(dockerAvailable), inProcess, profile: new List<string> { "alp_operator" });
+
+        caps.Contains("thread-turns:v1").Should().Be(expected);
+    }
+
     [Fact]
     public async Task CodeStep_IsNarrowedAway_ByAProfileWithoutAlpOperatorOrCodeStep()
     {

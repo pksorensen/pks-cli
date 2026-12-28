@@ -77,6 +77,14 @@ public static class ClaudeCredentialVolumes
             ? string.Empty
             : $" --mount type=volume,source={volumeName},target={MountTarget}";
 
+    /// <summary>
+    /// The folder on the credentials volume where one task's agent keeps state that must survive
+    /// from job to job, or null for a job without a task. The id is sanitized because the path
+    /// goes unquoted into the job's launch script.
+    /// </summary>
+    public static string? AgentStateDir(string? taskId) =>
+        string.IsNullOrWhiteSpace(taskId) ? null : $"{MountTarget}/pks-agent-state/{Sanitize(taskId)}";
+
     internal static string Sanitize(string s) =>
         System.Text.RegularExpressions.Regex.Replace(s.ToLowerInvariant(), @"[^a-z0-9]", "-");
 

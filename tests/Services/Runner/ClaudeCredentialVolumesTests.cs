@@ -178,4 +178,14 @@ public class ClaudeCredentialVolumesTests
         ClaudeCredentialVolumes.ResolveVolumeName("kunde-a", "hjemmeside", null, null, null)
             .Should().Be("pks-claude-kunde-a-hjemmeside");
     }
+
+    [Theory]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    [InlineData("task_01AB", "/opt/pks-claude/pks-agent-state/task-01ab")]
+    [InlineData("x; rm -rf /../y", "/opt/pks-claude/pks-agent-state/x--rm--rf-----y")]
+    [InlineData("", null)]
+    [InlineData(null, null)]
+    public void AgentStateDir_IsOneShellSafeFolderPerTaskOnTheCredentialsVolume(string? taskId, string? expected) =>
+        ClaudeCredentialVolumes.AgentStateDir(taskId).Should().Be(expected);
 }
