@@ -988,6 +988,12 @@ app.Configure(config =>
             .WithDescription("Read the conversation on a page shared with this agent")
             .WithExample(new[] { "agentics", "comments", "https://agentics.dk/artifacts/owner/project/id" });
 
+        agentics.AddCommand<PKS.Commands.Agentics.Threads.AgenticsThreadCommand>("thread")
+            .WithDescription("Start, read and continue the threads of a project: conversations with an agent on one of its runners")
+            .WithExample(new[] { "agentics", "thread", "start", "owner/project", "Why is the build slow?" })
+            .WithExample(new[] { "agentics", "thread", "send", "owner/project", "thread-id", "Fix it" })
+            .WithExample(new[] { "agentics", "thread", "show", "owner/project", "thread-id" });
+
         agentics.AddBranch<AgenticsSettings>("task", task =>
         {
             task.SetDescription("Submit tasks to Assembly Lines");
