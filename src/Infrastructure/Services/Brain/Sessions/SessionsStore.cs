@@ -64,6 +64,19 @@ public sealed class SessionsStore(string root)
     public string LockPath => System.IO.Path.Combine(Root, ".lock");
     public WrappedWorkCache Work => new(System.IO.Path.Combine(Root, ".work"));
 
+    /// <summary>
+    /// A thumbnail for <paramref name="sessionId"/> placed in <c>seed/thumbs/</c> by hand — the
+    /// pictures Wrapped already drew — or null. Ids are UUID-like; anything else is ignored, and a
+    /// file over the upload limit is ignored rather than sent and refused.
+    /// </summary>
+    public string? SeedThumbPath(string sessionId)
+    {
+        if (!System.Text.RegularExpressions.Regex.IsMatch(sessionId, "^[A-Za-z0-9_-]{8,80}$")) return null;
+        var path = System.IO.Path.Combine(Root, "seed", "thumbs", sessionId + ".webp");
+        var info = new FileInfo(path);
+        return info.Exists && info.Length > 0 && info.Length <= SessionsJson.MaxThumbBytes ? path : null;
+    }
+
     public SessionsConfig? LoadConfig() => Read<SessionsConfig>(ConfigPath) is { Machine.Length: > 0 } c ? c : null;
     public void SaveConfig(SessionsConfig c) => Write(ConfigPath, c);
 

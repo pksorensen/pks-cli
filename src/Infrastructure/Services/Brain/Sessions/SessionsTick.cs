@@ -303,6 +303,15 @@ public sealed class SessionsTick(
         if (o.Images && webp is { Available: false }) res.Problems.Add(WrappedWebpConverter.MissingHint);
         foreach (var f in facts.OrderByDescending(f => f.Row.Last))
         {
+            // A picture already drawn elsewhere (e.g. by Wrapped) for this session, dropped into
+            // <state>/seed/thumbs/<session id>.webp, is used as is — no model call.
+            var seeded = store.SeedThumbPath(f.D.NativeSessionId);
+            if (seeded is not null)
+            {
+                thumbs[f.D.NativeSessionId] = (WrappedJson.ThumbHash(File.ReadAllBytes(seeded)), seeded);
+                continue;
+            }
+
             if (!summaries.TryGetValue(f.D.CursorKey, out var s) || s.Motif.Length == 0) continue;
             var prompt = WrappedPipeline.ImagePrompt(s.Motif);
             var path = work.BlobPath("images", WrappedPrompts.Hash(FoundryWrappedModelClient.ImageModel, FoundryWrappedModelClient.ImageSize, prompt), ".webp");

@@ -555,6 +555,35 @@ public sealed class BrainSessionsTests : IDisposable
         put.Body.Should().Equal(webp);
     }
 
+    [Fact]
+    public async Task A_seeded_thumb_ships_without_a_summary_or_a_model_call()
+    {
+        var sessions = Sessions(new FakeSession { Id = "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c" });
+        var dir = Path.Combine(Store.Root, "seed", "thumbs");
+        Directory.CreateDirectory(dir);
+        var webp = Encoding.ASCII.GetBytes("RIFF0000WEBPVP8 seeded");
+        File.WriteAllBytes(Path.Combine(dir, "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c.webp"), webp);
+        var thh = WrappedJson.ThumbHash(webp);
+
+        var http = new RecordingHandler { MissingThumbs = $"[{{\"id\":\"3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c\",\"thh\":\"{thh}\"}}]" };
+        var (res, _, model, _) = await TickAsync(sessions, http: http, maxModelCalls: 0);
+        model.Images.Should().Be(0);
+        res.Slice.Sessions.Single().Thh.Should().Be(thh);
+        res.ThumbsSent.Should().Be(1);
+        http.Requests.Single(r => r.Url.Contains("/thumbs/")).Body.Should().Equal(webp);
+    }
+
+    [Fact]
+    public void A_seed_thumb_with_a_path_like_id_or_over_the_limit_is_ignored()
+    {
+        var dir = Path.Combine(Store.Root, "seed", "thumbs");
+        Directory.CreateDirectory(dir);
+        File.WriteAllBytes(Path.Combine(dir, "big-session-0001.webp"), new byte[SessionsJson.MaxThumbBytes + 1]);
+        Store.SeedThumbPath("big-session-0001").Should().BeNull();
+        Store.SeedThumbPath("../../etc/passwd").Should().BeNull();
+        Store.SeedThumbPath("no-such-session-01").Should().BeNull();
+    }
+
     private const string ThumbSession = "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c";
 
     private async Task<string> CachedThumbAsync(List<FakeSession> sessions)
