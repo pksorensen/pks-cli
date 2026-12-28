@@ -49,6 +49,21 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.45.0](https://github.com/pksorensen/pks-cli/compare/v7.44.0...v7.45.0) (2026-12-28)
+
+
+### Features
+
+* **agentics:** pks agentics thread starts, reads and continues a project's threads ([436dc44](https://github.com/pksorensen/pks-cli/commit/436dc44e88d6dea9441e14a19a542ec2878163ee))
+* **runner:** keep a task's files between jobs, and end a job with the agent's turn ([330c3d7](https://github.com/pksorensen/pks-cli/commit/330c3d750843fa614f5dff6ac6f2eb6715e2022c))
+
+
+### Bug Fixes
+
+* **runner:** an old job can never keep the runner from new ones ([0164714](https://github.com/pksorensen/pks-cli/commit/016471456e99a6737e96032b4f690925348192ec))
+* **runner:** report a job that a stopped runner left behind ([51bc53a](https://github.com/pksorensen/pks-cli/commit/51bc53a44bc7b4813d2dd0005fef02b9d5fd8c42))
+* **runner:** stop the agent of a job that is reported as left behind ([c2e93cb](https://github.com/pksorensen/pks-cli/commit/c2e93cb389e05f660af9d499c83dc1bd167c7298))
+
 ## [7.44.0](https://github.com/pksorensen/pks-cli/compare/v7.43.0...v7.44.0) (2026-12-28)
 
 
