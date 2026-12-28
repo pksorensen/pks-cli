@@ -60,7 +60,7 @@ public sealed class ThreadContainerWorkers(
 {
     /// <summary>The first released version with every command the lane uses that has been tried with it.
     /// Set by scripts/pin-vibecast.sh, which also writes the list of models that belongs to it.</summary>
-    public const string VibecastVersion = "0.1.43";
+    public const string VibecastVersion = "0.1.44";
 
     private const string PrivateFolder = ThreadVolumes.PrivateFolder;
 

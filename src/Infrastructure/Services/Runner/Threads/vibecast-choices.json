@@ -1,5 +1,5 @@
 {
-  "vibecast": "0.1.43",
+  "vibecast": "0.1.44",
   "agents": [
     {
       "kind": "claude",
