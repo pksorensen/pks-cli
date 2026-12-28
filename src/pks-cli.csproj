@@ -125,6 +125,11 @@
          find it. The build stays green and the command fails at runtime. -->
     <EmbeddedResource Include="Infrastructure\Resources\Aspire\AgenticsDeclare.cs.template" LogicalName="AgenticsDeclare.cs" WithCulture="false"/>
     <EmbeddedResource Include="Infrastructure\Resources\Brain\brain-extract.SKILL.md" LogicalName="brain-extract.SKILL.md"/>
+    <!-- The Wrapped viewer for `pks brain wrapped`. A copy of agentic-live-www
+         src/apps/www-site/public/wrapped/v1/viewer.{js,css}; the command prefers a
+         fresh copy from {server}/wrapped/v1/ and falls back to this one. -->
+    <EmbeddedResource Include="Infrastructure\Resources\Wrapped\viewer.js" LogicalName="wrapped/v1/viewer.js"/>
+    <EmbeddedResource Include="Infrastructure\Resources\Wrapped\viewer.css" LogicalName="wrapped/v1/viewer.css"/>
     <EmbeddedResource Include="Infrastructure\Resources\Brain\brain-synth-cluster.SKILL.md" LogicalName="brain-synth-cluster.SKILL.md"/>
     <EmbeddedResource Include="Infrastructure\Resources\Brain\brain-synth-habits.SKILL.md" LogicalName="brain-synth-habits.SKILL.md"/>
     <EmbeddedResource Include="Infrastructure\Resources\Brain\brain-wiki-page.SKILL.md" LogicalName="brain-wiki-page.SKILL.md"/>

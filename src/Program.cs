@@ -290,6 +290,12 @@ services.AddHttpClient<PKS.Infrastructure.Services.Brain.IBrainPushService, PKS.
 services.AddHttpClient<PKS.Infrastructure.Services.Brain.IBrainRestoreService, PKS.Infrastructure.Services.Brain.BrainRestoreService>(
     c => c.Timeout = TimeSpan.FromMinutes(10));
 services.AddSingleton<PKS.Infrastructure.Services.Brain.IBrainTokenResolver, PKS.Infrastructure.Services.Brain.BrainTokenResolver>();
+// `pks brain wrapped`: Foundry calls (summaries, embeddings, thumbnails), the
+// viewer download and the bundle upload. Image generation takes tens of seconds.
+services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.IWrappedModelClient, PKS.Infrastructure.Services.Brain.Wrapped.FoundryWrappedModelClient>(
+    c => c.Timeout = TimeSpan.FromMinutes(4));
+services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.WrappedViewerAssets>(c => c.Timeout = TimeSpan.FromSeconds(30));
+services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.WrappedUploader>(c => c.Timeout = TimeSpan.FromMinutes(5));
 // Talking to a receiver that is not agentics.dk: find the API from the host's
 // platform index, find its authorization server from RFC 9728 metadata, log in
 // with the device grant, and keep the result per issuer rather than in the
@@ -2322,6 +2328,13 @@ app.Configure(config =>
             .WithExample(["brain", "push"])
             .WithExample(["brain", "push", "--dry-run"])
             .WithExample(["brain", "push", "--endpoint", "https://agentics.dk", "--level", "all"]);
+
+        brain.AddCommand<PKS.Commands.Brain.BrainWrappedCommand>("wrapped")
+            .WithDescription("A year of your coding-agent sessions as a folder you can open in a browser — and, with --upload, on your profile")
+            .WithExample(["brain", "wrapped", "2026-01-01", "2026-12-31"])
+            .WithExample(["brain", "wrapped", "2026-01-01", "2026-12-31", "--out", "wrapped-2026", "--no-images"])
+            .WithExample(["brain", "wrapped", "2026-01-01", "2026-12-31", "--upload"])
+            .WithExample(["brain", "wrapped", "--upload-only", "wrapped-2026"]);
 
         brain.AddCommand<PKS.Commands.Brain.BrainRestoreCommand>("restore")
             .WithDescription("Bring the raw session files back — from the local blob store, or from your profile with --from-remote")
