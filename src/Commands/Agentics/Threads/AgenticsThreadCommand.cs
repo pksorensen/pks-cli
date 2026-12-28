@@ -23,7 +23,7 @@ public class AgenticsThreadCommand(IAgenticsAuthService auth, IAnsiConsole conso
     public class Settings : AgenticsSettings
     {
         [CommandArgument(0, "<ACTION>")]
-        [Description("list, start, show, send, stop, retry or archive")]
+        [Description("list, start, show, send, answer, stop, retry or archive")]
         public string Action { get; set; } = "";
 
         [CommandArgument(1, "<PROJECT>")]
@@ -35,7 +35,7 @@ public class AgenticsThreadCommand(IAgenticsAuthService auth, IAnsiConsole conso
         public string? First { get; set; }
 
         [CommandArgument(3, "[TEXT]")]
-        [Description("For send: the message")]
+        [Description("For send: the message. For answer: what you choose, several choices as \"A, B\", and one line for each question")]
         public string? Second { get; set; }
 
         [CommandOption("--agent <AGENT>")]
@@ -94,6 +94,15 @@ public class AgenticsThreadCommand(IAgenticsAuthService auth, IAnsiConsole conso
                     ["id"] = Guid.NewGuid().ToString(),
                     ["text"] = s.Second ?? throw new InvalidOperationException("send needs a message."),
                 });
+            case "answer":
+                var text = s.Second ?? throw new InvalidOperationException("answer needs the answer.");
+                var ask = (await CallAsync(HttpMethod.Get, $"{root}/{Id()}", token))["ask"] as JsonObject
+                          ?? throw new InvalidOperationException("The agent has no open question.");
+                return await CallAsync(HttpMethod.Post, $"{root}/{Id()}/answer", token, new JsonObject
+                {
+                    ["toolUseId"] = (string?)ask["toolUseId"],
+                    ["answer"] = ComposeAnswer(ask["questions"] as JsonArray ?? [], text),
+                });
             case "start":
                 var machines = (await CallAsync(HttpMethod.Get, $"{root}/hosts", token))["machines"]?.AsArray() ?? [];
                 return await CallAsync(HttpMethod.Post, root, token, new JsonObject
@@ -106,8 +115,19 @@ public class AgenticsThreadCommand(IAgenticsAuthService auth, IAnsiConsole conso
                     ["effort"] = s.Effort ?? "",
                 });
             default:
-                throw new InvalidOperationException($"Unknown action '{s.Action}'. Use list, start, show, send, stop, retry or archive.");
+                throw new InvalidOperationException($"Unknown action '{s.Action}'. Use list, start, show, send, answer, stop, retry or archive.");
         }
+    }
+
+    /// <summary>The text the Threads page sends: with more than one question, each of them on the line above its answer.</summary>
+    internal static string ComposeAnswer(JsonArray questions, string text)
+    {
+        if (questions.Count <= 1) return text.Trim();
+        var answers = text.Split('\n', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries);
+        if (answers.Length != questions.Count)
+            throw new InvalidOperationException($"The agent asks {questions.Count} questions. Write one line for each, in this order:\n{string.Join("\n", questions.Select(q => (string?)q?["question"]))}");
+
+        return string.Join("\n\n", questions.Zip(answers, (q, a) => $"{(string?)q?["question"]}\n{a}"));
     }
 
     internal static string ChooseMachine(JsonArray machines, string? wanted)

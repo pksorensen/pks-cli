@@ -992,6 +992,7 @@ app.Configure(config =>
             .WithDescription("Start, read and continue the threads of a project: conversations with an agent on one of its runners")
             .WithExample(new[] { "agentics", "thread", "start", "owner/project", "Why is the build slow?" })
             .WithExample(new[] { "agentics", "thread", "send", "owner/project", "thread-id", "Fix it" })
+            .WithExample(new[] { "agentics", "thread", "answer", "owner/project", "thread-id", "Green" })
             .WithExample(new[] { "agentics", "thread", "show", "owner/project", "thread-id" });
 
         agentics.AddBranch<AgenticsSettings>("task", task =>
