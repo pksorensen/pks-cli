@@ -148,7 +148,7 @@ public sealed class BrainDaemonService(IBrainPathResolver paths, IProcessRunner 
                 var timers = await processes.RunAsync("systemctl", "--user list-timers --all --no-pager", null, ct);
                 status.NextRun = timers.StandardOutput
                     .Split('\n')
-                    .FirstOrDefault(l => l.Contains(UnitName, StringComparison.Ordinal))
+                    .FirstOrDefault(l => l.Contains($"{UnitName}.timer", StringComparison.Ordinal))
                     ?.Trim();
                 break;
 
@@ -345,7 +345,8 @@ public sealed class BrainDaemonService(IBrainPathResolver paths, IProcessRunner 
 
     // ── Scheduler plumbing ───────────────────────────────────────────────────
 
-    private DaemonScheduler DetectScheduler()
+    /// Shared with `pks brain sessions install`.
+    public static DaemonScheduler DetectScheduler()
     {
         if (IsWindows) return DaemonScheduler.SchTasks;
         if (IsMac) return DaemonScheduler.Launchd;

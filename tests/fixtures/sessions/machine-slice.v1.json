@@ -1,0 +1,41 @@
+{
+  "v": 1,
+  "label": "Mikkels laptop",
+  "builtAt": 1798200000000,
+  "sessions": [
+    {
+      "id": "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c",
+      "tool": "claude",
+      "title": "Tangkraft: ordreflow til havnen-app",
+      "summary": "Byggede ordreflowet i havnen-app og rettede valideringen af leveringsdatoer. Tests for kurven er tilføjet.",
+      "tags": ["frontend", "tests"],
+      "topic": "Havnen ordreflow",
+      "area": "Tangkraft",
+      "project": "havnen-app",
+      "cwd": "/home/mikkel/work/havnen-app",
+      "tab": "havnen ordre",
+      "first": 1798100000000,
+      "last": 1798199000000,
+      "prompts": 42,
+      "resumable": true,
+      "related": ["0193c0de-7a1b-7c2d-8e3f-405162738495"],
+      "thh": "a1b2c3d4e5f60718"
+    },
+    {
+      "id": "0193c0de-7a1b-7c2d-8e3f-405162738495",
+      "tool": "codex",
+      "title": "Havnen: migrering af leveringstabel",
+      "summary": "Skrev migreringen der flytter leveringsdatoer til egen tabel.",
+      "tags": ["database"],
+      "topic": "Havnen ordreflow",
+      "area": "Tangkraft",
+      "project": "havnen-app",
+      "cwd": "/home/mikkel/work/havnen-app",
+      "first": 1798000000000,
+      "last": 1798050000000,
+      "prompts": 7,
+      "resumable": true,
+      "related": []
+    }
+  ]
+}

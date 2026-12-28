@@ -1,7 +1,7 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using PKS.Infrastructure.Services.Brain.Sessions;
 
 namespace PKS.Infrastructure.Services.Brain.Wrapped;
 
@@ -10,24 +10,16 @@ namespace PKS.Infrastructure.Services.Brain.Wrapped;
 /// records — never transcripts, except the tail of one for its last reply.
 public sealed class WrappedSelector(string brainRoot, string? home = null)
 {
-    public const int MinPrompts = 3;
+    public const int MinPrompts = SessionLiveState.MinPrompts;
 
     private readonly string _home = home ?? Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
 
-    /// Harness output that lands in the prompt stream without being typed.
-    private static readonly Regex NotTyped = new(
-        @"^\s*(This session is being continued|<task-notification|<command-|<local-command|Caveat:|"
-      + @"\[Request interrupted|<system-reminder|<bash-|<user-prompt-submit-hook|<teammate-message|"
-      + @"Base directory for this skill|<pasted_content[^>]*>\s*$)",
-        RegexOptions.Compiled);
-
-    /// Sessions that a machine started: runner jobs, scratch directories.
-    private static readonly Regex AutoSlug = new(@"^-tmp-|pks-runner|runner-jobs|-scratchpad|claude-\d+", RegexOptions.Compiled);
+    private static readonly Regex AutoSlug = SessionLiveState.AutoSlug;
 
     private static readonly HashSet<string> FileOps = new(StringComparer.Ordinal)
     { "write", "edit", "multiedit", "notebookedit", "create", "read" };
 
-    public static bool IsTyped(string? text) => !string.IsNullOrWhiteSpace(text) && !NotTyped.IsMatch(text);
+    public static bool IsTyped(string? text) => SessionLiveState.IsTyped(text);
 
     public async Task<List<WrappedCandidate>> SelectAsync(DateOnly from, DateOnly to, CancellationToken ct = default)
     {
@@ -66,8 +58,9 @@ public sealed class WrappedSelector(string brainRoot, string? home = null)
         }
 
         var meta = ReadSessionMeta(keep.Keys.ToHashSet(StringComparer.Ordinal));
-        var open = OpenSessions();
-        var tabs = TabNames();
+        var live = new SessionLiveState(_home);
+        var open = live.OpenSessions();
+        var tabs = live.TabNames();
 
         var result = new List<WrappedCandidate>();
         foreach (var (sid, set) in keep)
@@ -127,109 +120,8 @@ public sealed class WrappedSelector(string brainRoot, string? home = null)
         return meta;
     }
 
-    /// Claude Code sessions whose process is alive right now.
-    private HashSet<string> OpenSessions()
-    {
-        var open = new HashSet<string>(StringComparer.Ordinal);
-        var dir = Path.Combine(_home, ".claude", "sessions");
-        if (!Directory.Exists(dir)) return open;
-        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(file));
-                if (!doc.RootElement.TryGetProperty("pid", out var pidEl) || !pidEl.TryGetInt32(out var pid)) continue;
-                var sid = Str(doc.RootElement, "sessionId");
-                if (sid.Length == 0) continue;
-                if (OperatingSystem.IsLinux() ? Directory.Exists($"/proc/{pid}") : ProcessAlive(pid)) open.Add(sid);
-            }
-            catch (JsonException) { }
-            catch (IOException) { }
-        }
-
-        return open;
-    }
-
-    private static bool ProcessAlive(int pid)
-    {
-        try
-        {
-            using var p = Process.GetProcessById(pid);
-            return !p.HasExited;
-        }
-        catch (ArgumentException) { return false; }
-        catch (InvalidOperationException) { return false; }
-    }
-
-    private static readonly Regex GenericTab = new(
-        @"^(zsh|bash|sh|fish|dash|ksh|tmux|node|python3?|pwsh|powershell|cmd|claude|terminal)( \(.*\))?$",
-        RegexOptions.IgnoreCase | RegexOptions.Compiled);
-
-    /// The VS Code tab name each session last had, as the notch extension records
-    /// it. Read-only: this never prunes the snapshot folder.
-    private Dictionary<string, string> TabNames()
-    {
-        var best = new Dictionary<string, (string Name, string At)>(StringComparer.Ordinal);
-        var dir = Path.Combine(Environment.GetEnvironmentVariable("CLAUDE_SNAPDIR")
-            ?? Path.Combine(_home, ".claude", "session-snapshots"), "vscode-terminals");
-        if (!Directory.Exists(dir)) return [];
-        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(file));
-                if (!doc.RootElement.TryGetProperty("sessions", out var sessions) || sessions.ValueKind != JsonValueKind.Object) continue;
-                foreach (var s in sessions.EnumerateObject())
-                {
-                    if (s.Value.ValueKind != JsonValueKind.Object) continue;
-                    var name = Str(s.Value, "name");
-                    var at = s.Value.TryGetProperty("seenAt", out var a) ? a.ToString() : "";
-                    if (name.Length == 0 || GenericTab.IsMatch(name)) continue;
-                    if (!best.TryGetValue(s.Name, out var cur) || string.CompareOrdinal(at, cur.At) > 0)
-                        best[s.Name] = (name, at);
-                }
-            }
-            catch (JsonException) { }
-            catch (IOException) { }
-        }
-
-        return best.ToDictionary(b => b.Key, b => b.Value.Name, StringComparer.Ordinal);
-    }
-
     /// Claude's last substantial reply, from the transcript's final 3 MB.
-    public static string LastReply(string? path)
-    {
-        if (string.IsNullOrEmpty(path) || !File.Exists(path)) return "";
-        try
-        {
-            using var fs = File.OpenRead(path);
-            var start = Math.Max(0, fs.Length - 3_000_000);
-            fs.Seek(start, SeekOrigin.Begin);
-            using var sr = new StreamReader(fs);
-            var lines = sr.ReadToEnd().Split('\n');
-            for (var i = lines.Length - 1; i >= 0; i--)
-            {
-                var line = lines[i];
-                if (!line.Contains("\"type\":\"assistant\"", StringComparison.Ordinal)) continue;
-                try
-                {
-                    using var doc = JsonDocument.Parse(line);
-                    var r = doc.RootElement;
-                    if (r.TryGetProperty("isSidechain", out var sc) && sc.ValueKind == JsonValueKind.True) continue;
-                    if (!r.TryGetProperty("message", out var msg) || !msg.TryGetProperty("content", out var content)
-                        || content.ValueKind != JsonValueKind.Array) continue;
-                    var text = string.Join(" ", content.EnumerateArray()
-                        .Where(c => c.ValueKind == JsonValueKind.Object && Str(c, "type") == "text")
-                        .Select(c => Str(c, "text")));
-                    if (text.Length > 80) return text.Length > 1500 ? text[..1500] : text;
-                }
-                catch (JsonException) { }
-            }
-        }
-        catch (IOException) { }
-
-        return "";
-    }
+    public static string LastReply(string? path) => SessionLiveState.LastReply(path);
 
     private static async IAsyncEnumerable<JsonElement> ReadJsonl(string path,
         [System.Runtime.CompilerServices.EnumeratorCancellation] CancellationToken ct)

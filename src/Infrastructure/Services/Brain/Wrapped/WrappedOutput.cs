@@ -92,7 +92,7 @@ public sealed class WrappedViewerAssets(HttpClient http)
 public static class WrappedOutput
 {
     /// `<audience>/wrapped.js`: the bundle plus the two settings the viewer reads,
-    /// like the platform's `…/data` route. They live in this file, not in an inline
+    /// like the platform's `…/bundle` route. They live in this file, not in an inline
     /// script, so the page works under `script-src 'self'`.
     public static string WrapJs(string json, string audience, string thumbs) =>
         "window.WRAPPED = " + json + ";\n"

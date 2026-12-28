@@ -290,7 +290,12 @@ public sealed class WrappedPipeline(
     private static string ImageCachePath(WrappedWorkCache cache, string prompt) =>
         cache.BlobPath("images", WrappedPrompts.Hash(FoundryWrappedModelClient.ImageModel, FoundryWrappedModelClient.ImageSize, prompt), ".webp");
 
-    private async Task<WrappedSummary> SummariseAsync(WrappedCandidate c, string home, CancellationToken ct)
+    private async Task<WrappedSummary> SummariseAsync(WrappedCandidate c, string home, CancellationToken ct) =>
+        ParseSummary(await CallAsync(SummaryPrompt(c, home, cleaner), 500, ct), cleaner);
+
+    /// The summary prompt for one session (shared with `pks brain sessions`).
+    /// Prompts and the last reply are model input only.
+    public static string SummaryPrompt(WrappedCandidate c, string home, WrappedTextCleaner cleaner)
     {
         var ps = c.Prompts.Select(p => p.Trim() is var t && t.Length > 700 ? t[..700] : t).ToList();
         var head = ps.Take(14).ToList();
@@ -299,7 +304,7 @@ public sealed class WrappedPipeline(
         var joined = cleaner.Clean(string.Join("\n---\n", head.Concat(tail)));
         if (joined.Length > 9000) joined = joined[..9000];
         var files = string.Join(", ", c.Edited.Take(25).Select(f => WrappedTextCleaner.RelPath(f.Path, home)));
-        var prompt = WrappedPrompts.Fill(WrappedPrompts.Summary, new Dictionary<string, string>
+        return WrappedPrompts.Fill(WrappedPrompts.Summary, new Dictionary<string, string>
         {
             ["tags"] = WrappedPrompts.Tags,
             ["cwd"] = cleaner.Clean(WrappedTextCleaner.RelPath(c.Cwd, home)),
@@ -307,7 +312,10 @@ public sealed class WrappedPipeline(
             ["prompts"] = joined,
             ["last"] = cleaner.Clean(WrappedSelector.LastReply(c.Source)) is { Length: > 0 } l ? l : "(ukendt)",
         });
-        var reply = await CallAsync(prompt, 500, ct);
+    }
+
+    public static WrappedSummary ParseSummary(string reply, WrappedTextCleaner cleaner)
+    {
         using var doc = WrappedPrompts.ParseObject(reply);
         var r = doc.RootElement;
         return new WrappedSummary
@@ -320,14 +328,20 @@ public sealed class WrappedPipeline(
         };
     }
 
-    private static string EmbeddingText(WrappedCandidate c, WrappedSummary m, string home)
+    public static string EmbeddingText(WrappedCandidate c, WrappedSummary m, string home)
     {
         var dirs = c.Edited.Take(30).Select(f => WrappedClustering.NormPath(f.Path, home)).Where(p => p is not null)
             .Select(p => string.Join('/', p!.Split('/').Take(4))).Distinct().Order(StringComparer.Ordinal).Take(10);
         return $"{m.Topic}. {m.Title}. {m.Summary} Mærker: {string.Join(", ", m.Tags)}. Mapper: {string.Join(", ", dirs)}";
     }
 
-    private async Task<WrappedLabels> LabelAsync(List<WrappedCandidate> sessions, IReadOnlyDictionary<string, WrappedSummary> sums,
+    private Task<WrappedLabels> LabelAsync(List<WrappedCandidate> sessions, IReadOnlyDictionary<string, WrappedSummary> sums,
+        WrappedClustering.Result cl, WrappedWorkCache cache, string home, CancellationToken ct) =>
+        LabelAsync(CallAsync, cleaner, sessions, sums, cl, cache, home, ct);
+
+    /// One model call that names every topic and area (shared with `pks brain sessions`).
+    public static async Task<WrappedLabels> LabelAsync(Func<string, int, CancellationToken, Task<string>> call,
+        WrappedTextCleaner cleaner, List<WrappedCandidate> sessions, IReadOnlyDictionary<string, WrappedSummary> sums,
         WrappedClustering.Result cl, WrappedWorkCache cache, string home, CancellationToken ct)
     {
         var spec = new List<string>();
@@ -360,7 +374,7 @@ public sealed class WrappedPipeline(
         {
             try
             {
-                var reply = await CallAsync(prompt, 8000, ct);
+                var reply = await call(prompt, 8000, ct);
                 using var doc = WrappedPrompts.ParseObject(reply);
                 root = doc.RootElement.Clone();
                 cache.Put("labels", "labels", key, JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(root.GetRawText()));

@@ -296,6 +296,9 @@ services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.IWrappedModelCl
     c => c.Timeout = TimeSpan.FromMinutes(4));
 services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.WrappedViewerAssets>(c => c.Timeout = TimeSpan.FromSeconds(30));
 services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.WrappedUploader>(c => c.Timeout = TimeSpan.FromMinutes(5));
+// `pks brain sessions`: the Tråde slice/live/thumb uploads (a 5-minute tick).
+services.AddHttpClient<PKS.Infrastructure.Services.Brain.Sessions.SessionsClient>(c => c.Timeout = TimeSpan.FromMinutes(2));
+services.AddTransient<PKS.Commands.Brain.SessionsRunner>();
 // Talking to a receiver that is not agentics.dk: find the API from the host's
 // platform index, find its authorization server from RFC 9728 metadata, log in
 // with the device grant, and keep the result per issuer rather than in the
@@ -2336,6 +2339,36 @@ app.Configure(config =>
             .WithExample(["brain", "wrapped", "2026-01-01", "2026-12-31", "--upload"])
             .WithExample(["brain", "wrapped", "--upload-only", "wrapped-2026"]);
 
+        brain.AddBranch<PKS.Commands.Brain.BrainSettings>("sessions", sessions =>
+        {
+            sessions.SetDescription("Tråde: your coding-agent sessions on your profile, to find and continue them from anywhere. "
+                + "Uploads metadata only — never prompts, replies or tool output.");
+            sessions.SetDefaultCommand<PKS.Commands.Brain.BrainSessionsPushCommand>();
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsPushCommand>("push")
+                .WithDescription("One tick: find sessions, summarise new/changed ones, upload this machine's slice and live state")
+                .WithExample(["brain", "sessions", "push"])
+                .WithExample(["brain", "sessions", "--dry-run", "--no-images"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsConnectCommand>("connect")
+                .WithDescription("Store the machine id and the sessions token from the Tråde page (token from stdin)")
+                .WithExample(["brain", "sessions", "connect", "--machine", "laptop-3f9a", "--label", "Laptop"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsWatchCommand>("watch")
+                .WithDescription("Tick in the foreground every few minutes (for boxes without a scheduler; run it in tmux)")
+                .WithExample(["brain", "sessions", "watch", "--interval", "5m"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsInstallCommand>("install")
+                .WithDescription("Schedule the tick every 5 minutes (systemd user timer, launchd, cron or Task Scheduler)")
+                .WithExample(["brain", "sessions", "install"])
+                .WithExample(["brain", "sessions", "install", "--dry-run"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsStatusCommand>("status")
+                .WithDescription("Machine, last tick, last error, token and counts")
+                .WithExample(["brain", "sessions", "status"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsUninstallCommand>("uninstall")
+                .WithDescription("Remove the scheduled tick")
+                .WithExample(["brain", "sessions", "uninstall"]);
+            sessions.AddCommand<PKS.Commands.Brain.BrainSessionsForgetCommand>("forget")
+                .WithDescription("Delete this machine's sessions on the server and clear the local cursor")
+                .WithExample(["brain", "sessions", "forget"]);
+        });
+
         brain.AddCommand<PKS.Commands.Brain.BrainRestoreCommand>("restore")
             .WithDescription("Bring the raw session files back — from the local blob store, or from your profile with --from-remote")
             .WithExample(["brain", "restore", "--dry-run"])
@@ -2675,6 +2708,18 @@ if (filteredArgs.Length >= 1 && filteredArgs[0].Equals("agent", StringComparison
             .Concat(filteredArgs.Skip(1))
             .ToArray();
     }
+}
+
+// Same Spectre 0.47 limit for `brain sessions`: options on a branch's default command
+// are not bound, so `brain sessions --dry-run` would run a real tick without the flag.
+// Rewrite `brain sessions [--flags…]` → `brain sessions push [--flags…]`; the scheduled
+// script relies on the bare form (spec §9.5).
+if (filteredArgs.Length >= 2
+    && filteredArgs[0].Equals("brain", StringComparison.OrdinalIgnoreCase)
+    && filteredArgs[1].Equals("sessions", StringComparison.OrdinalIgnoreCase)
+    && (filteredArgs.Length == 2 || (filteredArgs[2].StartsWith('-') && filteredArgs[2] is not ("-h" or "--help"))))
+{
+    filteredArgs = filteredArgs.Take(2).Append("push").Concat(filteredArgs.Skip(2)).ToArray();
 }
 
 PKS.Commands.Codex.CodexCommand.CurrentArgv = filteredArgs;

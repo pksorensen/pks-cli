@@ -62,7 +62,8 @@ public sealed record BrainTokenRequest(
     string? ClientId = null,
     Action<DeviceCodePrompt>? OnPrompt = null,
     Action<string>? OnAuthorizeUrl = null,
-    bool ForceRefresh = false);
+    bool ForceRefresh = false,
+    bool IgnoreEnvironment = false);
 
 /// <param name="Value">The bearer value.</param>
 /// <param name="Origin">Where it came from, for the CLI to print. Never the token.</param>
@@ -98,7 +99,9 @@ public sealed class BrainTokenResolver(
         if (request.ExplicitToken is { Length: > 0 } explicitToken)
             return new BrainToken(explicitToken, "--token");
 
-        var fromEnv = Environment.GetEnvironmentVariable(EnvVar);
+        // `pks brain sessions` sets IgnoreEnvironment: a full-brain upload token in
+        // the environment must never be what writes the Sessions data.
+        var fromEnv = request.IgnoreEnvironment ? null : Environment.GetEnvironmentVariable(EnvVar);
         if (fromEnv is { Length: > 0 }) return new BrainToken(fromEnv.Trim(), EnvVar);
 
         var endpoint = request.Endpoint;
