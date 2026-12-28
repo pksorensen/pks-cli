@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.46.0](https://github.com/pksorensen/pks-cli/compare/v7.45.0...v7.46.0) (2026-12-28)
+
+
+### Features
+
+* **brain:** sessions ship a picture already drawn for them, from seed/thumbs ([19709f7](https://github.com/pksorensen/pks-cli/commit/19709f79be2be9ce56937a0a1e67e434f0ea52da))
+
 ## [7.45.0](https://github.com/pksorensen/pks-cli/compare/v7.44.0...v7.45.0) (2026-12-28)
 
 
