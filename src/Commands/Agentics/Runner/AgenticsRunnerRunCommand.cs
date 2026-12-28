@@ -1990,7 +1990,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
         var runId = ctx.RunId = claimData.GetProperty("runId").GetString()!;
         ctx.ClaimData = claimData;
-        _jobNotes?.Claimed(job.Id, runId);
+        _jobNotes?.Claimed(job.Id, runId, job.AgentDef?.TaskId);
 
         // 2. Check for a warm container via Docker labels (survives pks-cli restarts).
         // Per ADR 0003 the fingerprint includes taskId, so each task gets its own dedicated
@@ -4370,7 +4370,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             using var client = _httpClientFactory.CreateClient();
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
             foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
-                client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}", ct))
+                client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}",
+                taskId => StopTaskContainersAsync(registration, taskId), ct))
             {
                 _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
             }
@@ -7780,6 +7781,21 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         // Not an empty list: the caller would then put a second container on the same files.
         if (proc.ExitCode != 0) throw new InvalidOperationException($"docker ps exited with {proc.ExitCode}");
         return output.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+    }
+
+    /// <summary>Stops, not removes: the task's files are taken over by its next job.</summary>
+    private static async Task StopTaskContainersAsync(AgenticsRunnerRegistration registration, string taskId)
+    {
+        while (await FindContainerByLabelsAsync(
+            $"pks.agentics.owner={registration.Owner}", $"pks.agentics.project={registration.Project}", $"pks.agentics.task={taskId}") is { } id)
+        {
+            using var proc = Process.Start(new ProcessStartInfo("docker", ["stop", "-t", "2", id]) { RedirectStandardOutput = true, UseShellExecute = false })
+                ?? throw new InvalidOperationException("docker did not start");
+            await proc.StandardOutput.ReadToEndAsync();
+            await proc.WaitForExitAsync();
+            // The note stays, and the next poll tries again.
+            if (proc.ExitCode != 0) throw new InvalidOperationException($"container {id} could not be stopped");
+        }
     }
 
     private static async Task<string?> FindContainerByLabelAsync(string labelFilter)

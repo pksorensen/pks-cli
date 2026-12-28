@@ -20,7 +20,14 @@ public sealed class JobNotesTests : IDisposable
     }
 
     private Task<IReadOnlyList<string>> ReportAsync() =>
-        new JobNotes(_directory).ReportLeftBehindAsync(new HttpClient(new Server(this)), "https://platform.test/api", default);
+        new JobNotes(_directory).ReportLeftBehindAsync(new HttpClient(new Server(this)), "https://platform.test/api", StopAsync, default);
+
+    private Task StopAsync(string task)
+    {
+        _requests.Add($"STOP {task}");
+
+        return Task.CompletedTask;
+    }
 
     private bool HasNote => Directory.Exists(_directory) && Directory.GetFiles(_directory).Length > 0;
 
@@ -80,7 +87,7 @@ public sealed class JobNotesTests : IDisposable
         try
         {
             var file = Directory.GetFiles(_directory).Single();
-            await File.WriteAllTextAsync(file, $$"""{"JobId":"job-1","RunId":"run-1","ProcessId":{{other.Id}},"ProcessStart":"{{other.StartTime.ToUniversalTime():O}}"}""");
+            await File.WriteAllTextAsync(file, $$"""{"JobId":"job-1","RunId":"run-1","ProcessId":{{other.Id}},"ProcessStart":"{{other.StartTime.ToUniversalTime():O}}","TaskId":"task-1"}""");
             Assert.Empty(await ReportAsync());
             Assert.True(HasNote);
         }
@@ -90,6 +97,7 @@ public sealed class JobNotesTests : IDisposable
             await other.WaitForExitAsync();
         }
         Assert.Equal(["job-1"], await ReportAsync());
+        Assert.Equal(["GET", "STOP", "PATCH"], _requests.Select(r => r.Split(' ')[0]));
     }
 
     private sealed class Server(JobNotesTests test) : HttpMessageHandler

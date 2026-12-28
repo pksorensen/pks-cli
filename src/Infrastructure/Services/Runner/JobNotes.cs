@@ -13,7 +13,7 @@ namespace PKS.Infrastructure.Services.Runner;
 /// </summary>
 public sealed class JobNotes(string directory)
 {
-    private sealed record Note(string JobId, string RunId, int ProcessId, DateTime ProcessStart);
+    private sealed record Note(string JobId, string RunId, int ProcessId, DateTime ProcessStart, string? TaskId = null);
 
     /// <summary>One folder per registration: its token is the only one that may report the job.</summary>
     public static JobNotes For(string registrationId) => new(Path.Combine(
@@ -21,13 +21,13 @@ public sealed class JobNotes(string directory)
 
     private string PathOf(string jobId) => Path.Combine(directory, Path.GetFileName(jobId) + ".json");
 
-    public void Claimed(string jobId, string runId)
+    public void Claimed(string jobId, string runId, string? taskId = null)
     {
         try
         {
             Directory.CreateDirectory(directory);
             using var self = Process.GetCurrentProcess();
-            File.WriteAllText(PathOf(jobId), JsonSerializer.Serialize(new Note(jobId, runId, self.Id, self.StartTime.ToUniversalTime())));
+            File.WriteAllText(PathOf(jobId), JsonSerializer.Serialize(new Note(jobId, runId, self.Id, self.StartTime.ToUniversalTime(), taskId)));
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -42,8 +42,10 @@ public sealed class JobNotes(string directory)
     }
 
     /// <summary>Call only while this runner has no job of its own running. Reports what is left behind and
-    /// returns those jobs. What the platform did not answer is tried again on the next call.</summary>
-    public async Task<IReadOnlyList<string>> ReportLeftBehindAsync(HttpClient client, string baseUrl, CancellationToken ct)
+    /// returns those jobs. What the platform did not answer is tried again on the next call.
+    /// <paramref name="stopTask"/> stops the agent of a task: it goes on without its runner, and the job
+    /// that takes over would then do the same work beside it.</summary>
+    public async Task<IReadOnlyList<string>> ReportLeftBehindAsync(HttpClient client, string baseUrl, Func<string, Task> stopTask, CancellationToken ct)
     {
         var reported = new List<string>();
         if (!Directory.Exists(directory)) return reported;
@@ -68,6 +70,7 @@ public sealed class JobNotes(string directory)
                 if (IsNoAnswer(current.StatusCode)) continue;
                 if (current.IsSuccessStatusCode && !IsCompleted(await current.Content.ReadFromJsonAsync<JsonElement>(ct)))
                 {
+                    if (note.TaskId is not null && note.ProcessId != Environment.ProcessId) await stopTask(note.TaskId);
                     using var response = await client.PatchAsJsonAsync(url, new
                     {
                         status = "completed",
