@@ -49,6 +49,14 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.44.0](https://github.com/pksorensen/pks-cli/compare/v7.43.0...v7.44.0) (2026-12-28)
+
+
+### Features
+
+* **brain:** pks brain sessions — keep the Tråde overview on agentics.dk current ([cb936ed](https://github.com/pksorensen/pks-cli/commit/cb936eda5a4fc2c577b56239ffa3451295f88e19))
+* **brain:** pks brain wrapped — a year of sessions as an openable folder, with --upload and --upload-only ([8da7170](https://github.com/pksorensen/pks-cli/commit/8da7170fea988f865e16cfdd79982f31c8cb12bb))
+
 ## [7.43.0](https://github.com/pksorensen/pks-cli/compare/v7.42.1...v7.43.0) (2026-12-27)
 
 
