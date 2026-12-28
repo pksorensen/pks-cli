@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.47.0](https://github.com/pksorensen/pks-cli/compare/v7.46.0...v7.47.0) (2026-12-28)
+
+
+### Features
+
+* **threads:** pks agentics thread answer ([eed1109](https://github.com/pksorensen/pks-cli/commit/eed1109e4521dc736b4c1e69aba763ccd03e3b68))
+
+
+### Bug Fixes
+
+* **runner:** a chat that names no model gets the machine's own default ([70cd886](https://github.com/pksorensen/pks-cli/commit/70cd886026fdd78e660f4b470c799143137f547a))
+* **threads:** vibecast 0.1.44, which never loses the conversation ([00fa3da](https://github.com/pksorensen/pks-cli/commit/00fa3da1e1396b0549da27867fbf701abd2a7ff3))
+
 ## [7.46.0](https://github.com/pksorensen/pks-cli/compare/v7.45.0...v7.46.0) (2026-12-28)
 
 
