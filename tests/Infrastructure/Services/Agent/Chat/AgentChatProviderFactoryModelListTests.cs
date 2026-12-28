@@ -8,6 +8,7 @@ using Moq;
 using PKS.Infrastructure;
 using PKS.Infrastructure.Services;
 using PKS.Infrastructure.Services.Agent;
+using PKS.Infrastructure.Services.Agent.Chat;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Security;
 using Xunit;
@@ -191,5 +192,56 @@ public class AgentChatProviderFactoryModelListTests
 
         models.Should().Contain("gpt-5.5");
         models.Should().NotContain("some-unknown-deployment");
+    }
+
+    private static IAzureFoundryAuthService FoundryDefault(string model, string endpoint = "https://my.services.ai.azure.com")
+    {
+        var mock = new Mock<IAzureFoundryAuthService>();
+        mock.Setup(x => x.GetStoredCredentialsAsync())
+            .ReturnsAsync(new FoundryStoredCredentials { SelectedResourceEndpoint = endpoint, DefaultModel = model });
+        return mock.Object;
+    }
+
+    [Theory]
+    [InlineData("claude-haiku-4-5", "anthropic")]
+    [InlineData("gpt-6-mini", "azure-openai")]
+    public async Task TheMachinesOwnFoundryDefault_IsUsedWhenARequestNamesNoModel(string model, string provider)
+    {
+        using var _ = SetEnv("ANTHROPIC_API_KEY", null);
+        var factory = CreateFactory(foundryAuth: FoundryDefault(model));
+
+        (await factory.DefaultModelAsync()).Should().Be(model);
+        var resolved = await factory.ResolveAsync(model);
+
+        resolved.Provider.ProviderId.Should().Be(provider);
+        resolved.DeploymentName.Should().Be(model);
+    }
+
+    [Fact]
+    public async Task WithoutAUsableFoundryDefault_TheBuiltInModelIsUsed()
+    {
+        (await CreateFactory().DefaultModelAsync()).Should().Be("gpt-5.5");
+        (await CreateFactory(foundryAuth: FoundryDefault("")).DefaultModelAsync()).Should().Be("gpt-5.5");
+        // Claude is served on the resource's own Foundry host only.
+        (await CreateFactory(foundryAuth: FoundryDefault("claude-haiku-4-5", "https://my.openai.azure.com")).DefaultModelAsync())
+            .Should().Be("gpt-5.5");
+    }
+
+    [Fact]
+    public async Task ClaudeOnFoundry_GetsTheResourcesLogin_NeverTheAnthropicKey()
+    {
+        using var _ = SetEnv("ANTHROPIC_API_KEY", "sk-anthropic");
+        var auth = Mock.Get(FoundryDefault("claude-haiku-4-5"));
+        auth.Setup(x => x.GetAccessTokenAsync(It.IsAny<string>(), It.IsAny<System.Threading.CancellationToken>()))
+            .ThrowsAsync(new InvalidOperationException("asked for the Foundry login"));
+        var factory = CreateFactory(foundryAuth: auth.Object);
+        var (provider, deployment) = await factory.ResolveAsync("claude-haiku-4-5");
+
+        var call = async () =>
+        {
+            await foreach (var part in provider.StreamAsync(new ChatRequest([], "", [], 10), deployment, default)) { }
+        };
+
+        (await call.Should().ThrowAsync<Exception>()).Which.ToString().Should().Contain("asked for the Foundry login");
     }
 }

@@ -791,8 +791,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 var chatLlmBackendUrl = ResolveChatLlmBackendUrl(settings.ChatLlmBackendUrl);
                 var chatLlmBackendKey = ResolveChatLlmBackendKey(settings.ChatLlmBackendKey);
                 // Explicit --chat-llm-model flag / CHAT_LLM_MODEL env always wins; the persisted
-                // profile's DefaultChatModel is only the fallback before the hardcoded "gpt-5.5".
-                var chatLlmModelId = ResolveChatLlmModelId(settings.ChatLlmModel, registration.Profile?.DefaultChatModel);
+                // profile's DefaultChatModel is only the fallback before the machine's own default.
+                var chatLlmModelId = ResolveChatLlmModelId(settings.ChatLlmModel, registration.Profile?.DefaultChatModel)
+                    ?? await _chatProviderFactory.DefaultModelAsync(cts.Token);
                 var chatLlmVerbose = settings.ChatLlmVerbose;
 
                 // Polling loop. Capabilities are recomputed every iteration inside
@@ -6661,13 +6662,11 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     /// <summary>
     /// Resolves the chat-llm:v1 model id used when no --chat-llm-backend-url override is set: explicit
     /// --chat-llm-model flag, else CHAT_LLM_MODEL env, else the persisted <see cref="RunnerProfile.DefaultChatModel"/>
-    /// (Phase 3 -- set by the interactive configure flow), else "gpt-5.5" — the built-in
-    /// AgentChatProviderFactory default that resolves to the azure-openai provider with no fixed
-    /// endpoint, so it auto-fills from whatever resource `pks foundry init` already selected
-    /// (AgentChatProviderFactory.GetModelEntryAsync's Foundry fallback) with zero extra configuration.
+    /// (Phase 3 -- set by the interactive configure flow), else null: the caller asks
+    /// <see cref="AgentChatProviderFactory.DefaultModelAsync"/> for the machine's own default.
     /// Explicit CLI flags/env always win over the persisted profile.
     /// </summary>
-    private static string ResolveChatLlmModelId(string? explicitValue, string? profileDefault = null)
+    internal static string? ResolveChatLlmModelId(string? explicitValue, string? profileDefault = null)
     {
         if (!string.IsNullOrWhiteSpace(explicitValue))
             return explicitValue;
@@ -6676,7 +6675,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         if (!string.IsNullOrWhiteSpace(envValue))
             return envValue;
 
-        return !string.IsNullOrWhiteSpace(profileDefault) ? profileDefault : "gpt-5.5";
+        return !string.IsNullOrWhiteSpace(profileDefault) ? profileDefault : null;
     }
 
     private static async Task<string?> SendControlSocketRequestAsync(

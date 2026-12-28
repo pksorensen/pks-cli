@@ -123,7 +123,7 @@ public sealed class AgentChatProviderFactory
                 "anthropic" => !string.IsNullOrWhiteSpace(entry.ApiKey)
                     || !string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY"))
                     || (_foundryAuth is not null && entry.Endpoint is not null
-                        && new Uri(entry.Endpoint).Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase)),
+                        && IsFoundryHost(new Uri(entry.Endpoint))),
                 _ => false,
             };
         }
@@ -159,14 +159,17 @@ public sealed class AgentChatProviderFactory
         var endpoint = new Uri(entry.Endpoint
             ?? Environment.GetEnvironmentVariable("ANTHROPIC_BASE_URL")
             ?? "https://api.anthropic.com");
-        var key = entry.ApiKey ?? Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
+        // An Anthropic key belongs to Anthropic: it is not sent to a Foundry resource.
+        var key = _foundryAuth is not null && IsFoundryHost(endpoint)
+            ? entry.ApiKey
+            : entry.ApiKey ?? Environment.GetEnvironmentVariable("ANTHROPIC_API_KEY");
         if (!string.IsNullOrWhiteSpace(key))
         {
             return new AnthropicChatProvider(endpoint, key, _httpClient);
         }
         // No API key — if the endpoint looks like Microsoft Foundry's Claude route, fall back
         // to Entra ID auth via the stored Foundry refresh-token flow.
-        if (_foundryAuth is not null && endpoint.Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase))
+        if (_foundryAuth is not null && IsFoundryHost(endpoint))
         {
             return new AnthropicChatProvider(endpoint, new FoundryTokenCredential(_foundryAuth), _httpClient);
         }
@@ -186,6 +189,7 @@ public sealed class AgentChatProviderFactory
         BuiltInDefaults.TryGetValue(modelId, out var defaults);
         if (string.IsNullOrWhiteSpace(provider) && defaults is null)
         {
+            if (await FoundryEntryAsync(modelId) is { } foundry) return foundry;
             throw new InvalidOperationException($"Unknown model '{modelId}'. Configure agent.models.{modelId}.provider in ~/.pks-cli/settings.json.");
         }
 
@@ -229,6 +233,45 @@ public sealed class AgentChatProviderFactory
             Deployment: deployment,
             ApiKey: apiKey);
     }
+
+    /// <summary>
+    /// The model a request gets when it names none: the default chosen with <c>pks foundry select</c>
+    /// when it can be served, else gpt-5.5. A resource need not have a deployment by that name, so
+    /// the machine's own choice goes first.
+    /// </summary>
+    public async Task<string> DefaultModelAsync(CancellationToken ct = default)
+    {
+        var chosen = _foundryAuth is null ? null : (await _foundryAuth.GetStoredCredentialsAsync())?.DefaultModel?.Trim();
+
+        return !string.IsNullOrEmpty(chosen) && await CanResolveAsync(chosen, ct) ? chosen : LastResortModel;
+    }
+
+    /// <summary>
+    /// A model that is only known from the selected Foundry resource: its default, or an enabled
+    /// Claude. Other enabled deployments may be speech or images, and nothing here can tell.
+    /// </summary>
+    private async Task<ModelEntry?> FoundryEntryAsync(string modelId)
+    {
+        var creds = _foundryAuth is null ? null : await _foundryAuth.GetStoredCredentialsAsync();
+        if (creds is null || !Uri.TryCreate(creds.SelectedResourceEndpoint, UriKind.Absolute, out var resource)) return null;
+
+        bool Is(string? id) => string.Equals(id, modelId, StringComparison.OrdinalIgnoreCase);
+        var isDefault = Is(creds.DefaultModel);
+        var key = creds.ApiKey.Reveal();
+        if (modelId.StartsWith("claude", StringComparison.OrdinalIgnoreCase))
+        {
+            return (isDefault || creds.EnabledModels.Any(Is)) && IsFoundryHost(resource)
+                ? new ModelEntry("anthropic", new Uri(resource, "/anthropic").AbsoluteUri, modelId, key)
+                : null;
+        }
+
+        return isDefault ? new ModelEntry("azure-openai", creds.SelectedResourceEndpoint, modelId, key) : null;
+    }
+
+    private static bool IsFoundryHost(Uri endpoint) =>
+        endpoint.Host.EndsWith(".services.ai.azure.com", StringComparison.OrdinalIgnoreCase);
+
+    private const string LastResortModel = "gpt-5.5";
 
     private static readonly JsonSerializerOptions JsonOpts = new(JsonSerializerDefaults.Web);
 
