@@ -59,6 +59,7 @@ public sealed class JobNotesTests : IDisposable
     [Theory]
     [InlineData(HttpStatusCode.BadGateway, HttpStatusCode.OK)]
     [InlineData(HttpStatusCode.OK, HttpStatusCode.BadGateway)]
+    [InlineData(HttpStatusCode.Unauthorized, HttpStatusCode.OK)]
     public async Task While_the_platform_is_away_the_note_stays(HttpStatusCode get, HttpStatusCode patch)
     {
         new JobNotes(_directory).Claimed("job-1", "run-1");

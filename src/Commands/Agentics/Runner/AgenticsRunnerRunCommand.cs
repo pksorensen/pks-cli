@@ -4365,12 +4365,20 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// <summary>Jobs with a note run inside the poll loop, so between two polls none of them can be running here.</summary>
     private async Task ReportJobsLeftBehindAsync(AgenticsRunnerRegistration registration, CancellationToken ct)
     {
-        using var client = _httpClientFactory.CreateClient();
-        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
-        foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
-            client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}", ct))
+        try
         {
-            _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
+            using var client = _httpClientFactory.CreateClient();
+            client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
+            foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
+                client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}", ct))
+            {
+                _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
+            }
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            // An old job must never keep the runner from new ones.
+            _console.MarkupLine($"[yellow]Could not report a job that was left behind: {ex.Message.EscapeMarkup()}[/]");
         }
     }
 

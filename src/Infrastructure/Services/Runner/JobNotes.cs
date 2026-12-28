@@ -55,7 +55,7 @@ public sealed class JobNotes(string directory)
             catch (IOException) { continue; }
             if (note is null)
             {
-                File.Delete(file);
+                Ended(Path.GetFileNameWithoutExtension(file));
                 continue;
             }
             if (IsAnotherLiveRunner(note)) continue;
@@ -66,8 +66,7 @@ public sealed class JobNotes(string directory)
                 // Reporting an ended job once more would move its task a second time.
                 using var current = await client.GetAsync(url, ct);
                 if (IsNoAnswer(current.StatusCode)) continue;
-                if (current.IsSuccessStatusCode
-                    && (await current.Content.ReadFromJsonAsync<JsonElement>(ct)).GetProperty("status").GetString() != "completed")
+                if (current.IsSuccessStatusCode && !IsCompleted(await current.Content.ReadFromJsonAsync<JsonElement>(ct)))
                 {
                     using var response = await client.PatchAsJsonAsync(url, new
                     {
@@ -86,7 +85,12 @@ public sealed class JobNotes(string directory)
         return reported;
     }
 
-    private static bool IsNoAnswer(HttpStatusCode code) => (int)code >= 500 || code is HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout;
+    private static bool IsCompleted(JsonElement job) =>
+        job.ValueKind == JsonValueKind.Object && job.TryGetProperty("status", out var status) && status.ValueEquals("completed");
+
+    /// <summary>A refused token says nothing about the job: it may work again after a new registration.</summary>
+    private static bool IsNoAnswer(HttpStatusCode code) =>
+        (int)code >= 500 || code is HttpStatusCode.Unauthorized or HttpStatusCode.TooManyRequests or HttpStatusCode.RequestTimeout;
 
     /// <summary>Two runners on one registration share the folder, and the other one's job is still running.</summary>
     private static bool IsAnotherLiveRunner(Note note)
