@@ -75,25 +75,25 @@ public static class WrappedFolder
 
         WrappedFolderBundle Check()
         {
-        var (year, sessions, thumbIds, errors) = Validate(json, audience);
-        if (errors.Count > 0)
-            return Result(year, sessions, thumbIds, string.Join("; ", errors.Take(5)) + (errors.Count > 5 ? $" (+{errors.Count - 5} more)" : ""));
+            var (year, sessions, thumbIds, errors) = Validate(json, audience);
+            if (errors.Count > 0)
+                return Result(year, sessions, thumbIds, string.Join("; ", errors.Take(5)) + (errors.Count > 5 ? $" (+{errors.Count - 5} more)" : ""));
 
-        if (audience == "public")
-        {
-            if (foreign is null)
-                return Result(year, sessions, thumbIds, namesProblem ?? "the foreign names could not be loaded");
-            try
+            if (audience == "public")
             {
-                WrappedBundleBuilder.AssertCleanJson(json, foreign);
+                if (foreign is null)
+                    return Result(year, sessions, thumbIds, namesProblem ?? "the foreign names could not be loaded");
+                try
+                {
+                    WrappedBundleBuilder.AssertCleanJson(json, foreign);
+                }
+                catch (WrappedLeakException ex)
+                {
+                    return Result(year, sessions, thumbIds, ex.Message.Replace(" Nothing public was written.", ""));
+                }
             }
-            catch (WrappedLeakException ex)
-            {
-                return Result(year, sessions, thumbIds, ex.Message.Replace(" Nothing public was written.", ""));
-            }
-        }
 
-        return Result(year, sessions, thumbIds, null);
+            return Result(year, sessions, thumbIds, null);
         }
     }
 

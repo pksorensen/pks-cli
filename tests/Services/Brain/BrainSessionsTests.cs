@@ -216,8 +216,12 @@ public sealed class BrainSessionsTests : IDisposable
     {
         var r = new SessionsRecord
         {
-            Id = "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c", Tool = "claude", Title = "t", Cwd = "/home/mikkel/work/havnen-app",
-            Tab = "havnen ordre", Thh = "a1b2c3d4e5f60718",
+            Id = "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c",
+            Tool = "claude",
+            Title = "t",
+            Cwd = "/home/mikkel/work/havnen-app",
+            Tab = "havnen ordre",
+            Thh = "a1b2c3d4e5f60718",
         };
         using var doc = JsonDocument.Parse(JsonSerializer.Serialize(r, SessionsJson.Options));
         doc.RootElement.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo(SessionsJson.RecordFields);
@@ -417,7 +421,11 @@ public sealed class BrainSessionsTests : IDisposable
         Directory.CreateDirectory(dir);
         File.WriteAllText(Path.Combine(dir, $"{pid}.json"), JsonSerializer.Serialize(new
         {
-            pid, sessionId, procStart, kind = kind ?? "interactive", cwd = "/home/mikkel/work/havnen-app",
+            pid,
+            sessionId,
+            procStart,
+            kind = kind ?? "interactive",
+            cwd = "/home/mikkel/work/havnen-app",
         }));
         var proc = Path.Combine(_dir, "proc", pid.ToString());
         Directory.CreateDirectory(proc);

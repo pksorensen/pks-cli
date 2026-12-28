@@ -23,24 +23,24 @@ public class BrainWrappedTests
 
     private static WrappedPrivateSession Row(string id, string title, string summary, int k = 0, string[]? tags = null,
         long l = 1767312000000, int n = 5, string[]? rel = null) => new()
-    {
-        Id = id,
-        T = title,
-        S = summary,
-        G = (tags ?? ["web"]).ToList(),
-        K = k,
-        F = l - 3_600_000,
-        L = l,
-        N = n,
-        Th = true,
-        Rel = (rel ?? []).ToList(),
-        O = true,
-        R = "https://vscode.dev/redirect?url=vscode%3A%2F%2Fx",
-        Cwd = "~/work/havnen-app",
-        Tab = "Havnen tab",
-        Motif = "a small harbour crane",
-        Days = [new DateOnly(2026, 1, 2)],
-    };
+        {
+            Id = id,
+            T = title,
+            S = summary,
+            G = (tags ?? ["web"]).ToList(),
+            K = k,
+            F = l - 3_600_000,
+            L = l,
+            N = n,
+            Th = true,
+            Rel = (rel ?? []).ToList(),
+            O = true,
+            R = "https://vscode.dev/redirect?url=vscode%3A%2F%2Fx",
+            Cwd = "~/work/havnen-app",
+            Tab = "Havnen tab",
+            Motif = "a small harbour crane",
+            Days = [new DateOnly(2026, 1, 2)],
+        };
 
     private static WrappedPrivateBundle Private(params WrappedPrivateSession[] rows) => new()
     {
@@ -114,8 +114,11 @@ public class BrainWrappedTests
         var b = Row("11111111-aaaa-4bbb-8ccc-000000000002", "Runner", "Satte en runner op.", k: 1);
         var leaky = new WrappedMask
         {
-            Action = "mask", Title = "Webshop til en kunde", Summary = "Ny kurv til Tangkraft og deres lager.",
-            Tags = ["web"], Motif = "a shopping basket",
+            Action = "mask",
+            Title = "Webshop til en kunde",
+            Summary = "Ny kurv til Tangkraft og deres lager.",
+            Tags = ["web"],
+            Motif = "a shopping basket",
         };
 
         var result = WrappedBundleBuilder.BuildPublic(Private(a, b),
@@ -384,7 +387,9 @@ public class BrainWrappedTests
         a.Rel = [b.Id, c.Id];
         var masks = new Dictionary<string, WrappedMask>
         {
-            [a.Id] = Keep(a), [b.Id] = Keep(b), [c.Id] = new() { Action = "hide" },
+            [a.Id] = Keep(a),
+            [b.Id] = Keep(b),
+            [c.Id] = new() { Action = "hide" },
         };
 
         var result = WrappedBundleBuilder.BuildPublic(Private(a, b, c), masks, Labels(), Foreign(), Salt, "t", Now);
@@ -421,7 +426,11 @@ public class BrainWrappedTests
         };
         var summaries = sessions.ToDictionary(s => s.Id, s => new WrappedSummary
         {
-            Title = new string('x', 120), Summary = "Kort.", Tags = ["a", "b", "c", "d", "e", "f"], Topic = "t", Motif = "m",
+            Title = new string('x', 120),
+            Summary = "Kort.",
+            Tags = ["a", "b", "c", "d", "e", "f"],
+            Topic = "t",
+            Motif = "m",
         });
         var clusters = new WrappedClustering.Result([0, 0], [0], 1, 1, [[sessions[1].Id], [sessions[0].Id, "not-in-bundle"]]);
         var labels = new WrappedLabels(new Dictionary<int, (string, string)> { [0] = ("Havnen-app", "En app") },
@@ -537,8 +546,10 @@ public class BrainWrappedTests
         var sessions = topicOf.Select((t, i) => new WrappedCandidate
         {
             Id = $"11111111-aaaa-4bbb-8ccc-00000000000{i}",
-            First = t0.AddDays(i), Last = t0.AddDays(i).AddHours(1),
-            Prompts = ["a", "b", "c"], Days = [DateOnly.FromDateTime(t0.AddDays(i).UtcDateTime)],
+            First = t0.AddDays(i),
+            Last = t0.AddDays(i).AddHours(1),
+            Prompts = ["a", "b", "c"],
+            Days = [DateOnly.FromDateTime(t0.AddDays(i).UtcDateTime)],
         }).ToList();
         var summaries = sessions.ToDictionary(s => s.Id, s => new WrappedSummary { Title = "x", Summary = "y" });
         var clusters = new WrappedClustering.Result(topicOf, [0, 0, 1], 3, 2, sessions.Select(_ => new List<string>()).ToArray());
@@ -748,8 +759,12 @@ public class BrainWrappedTests
             sessions.Add(new() { Id = r, T = "Runnere", S = "Opsætning af runnere.", G = ["ci"], K = 0, F = 1767225600000, L = 1767312000000, N = 3 });
         return new WrappedPublicBundle
         {
-            Audience = "public", Year = 2026, From = "2026-01-01", To = "2026-12-31",
-            GeneratedAt = "2026-12-27T12:00:00Z", Generator = "pks-cli test",
+            Audience = "public",
+            Year = 2026,
+            From = "2026-01-01",
+            To = "2026-12-31",
+            GeneratedAt = "2026-12-27T12:00:00Z",
+            Generator = "pks-cli test",
             Areas = [new WrappedArea { Id = 0, Name = "Kunder" }],
             Topics = [new WrappedTopic { Id = 0, Name = topic, About = "", Area = 0, N = sessions.Count }],
             Sessions = sessions,
