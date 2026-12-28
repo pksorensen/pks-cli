@@ -16,6 +16,9 @@ public sealed class LoopbackAuthCodeLogin(HttpClient http) : ILoopbackAuthCodeLo
     /// short enough that a forgotten terminal frees the port the same morning.
     private static readonly TimeSpan WaitForCallback = TimeSpan.FromMinutes(5);
 
+    /// <summary>How the address reaches a browser. Tests replace it, so they never open a real one.</summary>
+    internal Action<string> OpenBrowser { get; init; } = TryOpenBrowser;
+
     public async Task<OidcLoginResult> LoginAsync(LoopbackLoginRequest request, CancellationToken ct = default)
     {
         var endpoints = request.Endpoints;
@@ -55,7 +58,7 @@ public sealed class LoopbackAuthCodeLogin(HttpClient http) : ILoopbackAuthCodeLo
 
         var url = authorizeUrl.ToString();
         request.OnAuthorizeUrl(url);
-        TryOpenBrowser(url);
+        OpenBrowser(url);
 
         HttpListenerContext ctx;
         try

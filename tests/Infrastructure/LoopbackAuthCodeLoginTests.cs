@@ -46,10 +46,13 @@ public sealed class LoopbackAuthCodeLoginTests
     {
         var tokens = tokenAnswer is null ? new TokenEndpoint() : new TokenEndpoint { Answer = tokenAnswer };
         string? asked = null;
-        var result = await new LoopbackAuthCodeLogin(new HttpClient(tokens)).LoginAsync(new LoopbackLoginRequest(
+        var shown = new List<string>();
+        var browsed = new List<string>();
+        var result = await new LoopbackAuthCodeLogin(new HttpClient(tokens)) { OpenBrowser = browsed.Add }.LoginAsync(new LoopbackLoginRequest(
             new OidcEndpoints("https://login.test", "https://login.test/token", null, endpoint) { SendsIssuer = sendsIssuer },
             "client", scope, "https://api.test", RedirectPorts: [], RedirectPath: "", url =>
             {
+                shown.Add(url);
                 opened?.Add(url);
                 var query = HttpUtility.ParseQueryString(new Uri(url).Query);
                 asked = query["redirect_uri"];
@@ -60,6 +63,8 @@ public sealed class LoopbackAuthCodeLoginTests
                 });
             })
         { RedirectUris = redirects, ExpectedIssuer = expectedIssuer }, new CancellationTokenSource(TimeSpan.FromSeconds(20)).Token);
+
+        browsed.Should().Equal(shown, "the browser gets the address that was printed, once");
 
         return (result, asked, tokens.RedirectUri);
     }
