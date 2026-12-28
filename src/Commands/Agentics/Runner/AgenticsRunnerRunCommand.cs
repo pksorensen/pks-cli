@@ -104,6 +104,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     // See docs/adr/0002-runner-container-lifetime.md for the reasoning.
     private static readonly string _runnerInstanceId = Guid.NewGuid().ToString("N")[..16];
 
+    /// <summary>Claimed jobs that are not reported as ended yet. Null outside the daemon.</summary>
+    private JobNotes? _jobNotes;
+
     // Track active job resources for cleanup on shutdown
     private readonly List<ActiveJobContext> _activeJobs = new();
     private readonly object _activeJobsLock = new();
@@ -813,12 +816,17 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 // Not tracked as a job: stopping the runner must not wait for a thread, nor stop one.
                 var threads = Task.Run(() => RunThreadsAsync(registration, settings, credentialServer, cts.Token));
 
+                _jobNotes = JobNotes.For(registration.Id);
                 var jobsProcessed = 0;
                 await PollUntilStoppedAsync(
-                    async () => jobsProcessed += await PollAndDispatchOnceAsync(
-                        registration, settings, credentialServer,
-                        chatLlmBackendUrl, chatLlmBackendKey, chatLlmModelId, chatLlmVerbose,
-                        cts.Token),
+                    async () =>
+                    {
+                        await ReportJobsLeftBehindAsync(registration, cts.Token);
+                        jobsProcessed += await PollAndDispatchOnceAsync(
+                            registration, settings, credentialServer,
+                            chatLlmBackendUrl, chatLlmBackendKey, chatLlmModelId, chatLlmVerbose,
+                            cts.Token);
+                    },
                     ex =>
                     {
                         _console.MarkupLine($"[red]Polling error:[/] {ex.Message.EscapeMarkup()}");
@@ -1982,6 +1990,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
         var runId = ctx.RunId = claimData.GetProperty("runId").GetString()!;
         ctx.ClaimData = claimData;
+        _jobNotes?.Claimed(job.Id, runId);
 
         // 2. Check for a warm container via Docker labels (survives pks-cli restarts).
         // Per ADR 0003 the fingerprint includes taskId, so each task gets its own dedicated
@@ -4353,6 +4362,18 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         return offset;
     }
 
+    /// <summary>Jobs with a note run inside the poll loop, so between two polls none of them can be running here.</summary>
+    private async Task ReportJobsLeftBehindAsync(AgenticsRunnerRegistration registration, CancellationToken ct)
+    {
+        using var client = _httpClientFactory.CreateClient();
+        client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
+        foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
+            client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}", ct))
+        {
+            _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
+        }
+    }
+
     private async Task PatchJobStatusAsync(
         HttpClient client,
         string baseUrl,
@@ -4380,6 +4401,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             }
             else
             {
+                if (status == "completed") _jobNotes?.Ended(jobId);
                 _console.MarkupLine($"[dim]Job {jobId} → {status}{(conclusion != null ? $"/{conclusion}" : "")} (✓)[/]");
             }
         }
@@ -5536,6 +5558,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             }
             else
             {
+                _jobNotes?.Ended(jobId);
                 _console.MarkupLine($"[dim]Job {jobId} → completed/{conclusion} (✓)[/]");
             }
         }
@@ -5558,6 +5581,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             {
                 var body = await resp.Content.ReadAsStringAsync(ct);
                 _console.MarkupLine($"[yellow]PATCH job status warning: {(int)resp.StatusCode} {body.EscapeMarkup()}[/]");
+            }
+            else if (status == "completed")
+            {
+                _jobNotes?.Ended(jobId);
             }
         }
         catch (Exception ex)
