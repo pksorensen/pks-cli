@@ -153,7 +153,11 @@ public sealed class InboxListener(
 
         var entry = new InboxJournalEntry
         {
-            Id = m.Id, Session = m.Session, Lease = m.LeaseNonce, ExpiresAt = m.ExpiresAt, State = InboxJournalState.Leased,
+            Id = m.Id,
+            Session = m.Session,
+            Lease = m.LeaseNonce,
+            ExpiresAt = m.ExpiresAt,
+            State = InboxJournalState.Leased,
         };
         store.Append(entry);
 

@@ -159,8 +159,13 @@ public sealed class BrainSessionsInboxTests : IDisposable
     {
         var o = new Dictionary<string, object?>
         {
-            ["pid"] = pid, ["sessionId"] = sessionId, ["cwd"] = cwd ?? Work, ["procStart"] = procStart,
-            ["kind"] = kind, ["peerProtocol"] = 1, ["status"] = "idle",
+            ["pid"] = pid,
+            ["sessionId"] = sessionId,
+            ["cwd"] = cwd ?? Work,
+            ["procStart"] = procStart,
+            ["kind"] = kind,
+            ["peerProtocol"] = 1,
+            ["status"] = "idle",
         };
         if (socket is not null) o["messagingSocketPath"] = socket;
         File.WriteAllText(Path.Combine(Home, ".claude", "sessions", $"{pid}.json"), JsonSerializer.Serialize(o));
@@ -197,10 +202,15 @@ public sealed class BrainSessionsInboxTests : IDisposable
 
     private static InboxMessage Message(string text = CanaryText, string session = SessionA, string id = MsgId, long? expiresAt = null) => new()
     {
-        Id = id, Session = session, AgentKind = "claude", Delivery = "peer", Text = text,
+        Id = id,
+        Session = session,
+        AgentKind = "claude",
+        Delivery = "peer",
+        Text = text,
         CreatedAt = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         ExpiresAt = expiresAt ?? DateTimeOffset.UtcNow.AddMinutes(15).ToUnixTimeMilliseconds(),
-        LeaseNonce = Nonce, LeaseUntil = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
+        LeaseNonce = Nonce,
+        LeaseUntil = DateTimeOffset.UtcNow.AddMinutes(1).ToUnixTimeMilliseconds(),
     };
 
     private InboxListener Listener(FakeApi api, InboxPolicyStore policy, IUnixFs? fs = null) =>
@@ -356,7 +366,12 @@ public sealed class BrainSessionsInboxTests : IDisposable
         var other = Message();
         ClaudeSocketDriver.Refuse(new InboxMessage
         {
-            Id = other.Id, Session = other.Session, AgentKind = "codex", Delivery = "peer", Text = "x", LeaseNonce = Nonce,
+            Id = other.Id,
+            Session = other.Session,
+            AgentKind = "codex",
+            Delivery = "peer",
+            Text = "x",
+            LeaseNonce = Nonce,
         }).Should().Be(InboxReason.DeliveryUnsupported);
     }
 
@@ -601,7 +616,9 @@ public sealed class BrainSessionsInboxTests : IDisposable
         await listener.HandleAsync(Message(expiresAt: DateTimeOffset.UtcNow.AddMilliseconds(600).ToUnixTimeMilliseconds()), CancellationToken.None);
         File.AppendAllText(transcript, JsonSerializer.Serialize(new
         {
-            type = "system", subtype = "informational", level = "warning",
+            type = "system",
+            subtype = "informational",
+            level = "warning",
             content = $"Held peer message — from an unidentified session [verified pid 1]; preview: «agentics:{MsgId} Kør testene» … — not delivered to Claude (1 held).",
         }) + "\n");
         await listener.DrainAsync();
@@ -673,7 +690,9 @@ public sealed class BrainSessionsInboxTests : IDisposable
             .Should().Be(TranscriptEvidence.None, "no origin.kind peer");
         ClaudeTranscript.Classify(J(new
         {
-            type = "user", origin = new { kind = "peer" }, turnOrigin = "peer",
+            type = "user",
+            origin = new { kind = "peer" },
+            turnOrigin = "peer",
             message = new { role = "user", content = "Another Claude session sent a message:\n[agentics:zzzzzzzzzzzzzzzz] " + MsgId },
         }), MsgId).Should().Be(TranscriptEvidence.None, "the id in the text is not the id line");
         ClaudeTranscript.Classify(J(new { type = "api-request-blob", body = prefix }), MsgId).Should().Be(TranscriptEvidence.None);
@@ -837,8 +856,14 @@ public sealed class BrainSessionsInboxTests : IDisposable
             v = 1,
             message = new
             {
-                id = MsgId, session = SessionA, agentKind = "claude", delivery = "peer", text = CanaryText,
-                createdAt = 1798200000000, expiresAt = 1798200900000, lease = new { nonce = Nonce, until = 1798200060000 },
+                id = MsgId,
+                session = SessionA,
+                agentKind = "claude",
+                delivery = "peer",
+                text = CanaryText,
+                createdAt = 1798200000000,
+                expiresAt = 1798200900000,
+                lease = new { nonce = Nonce, until = 1798200060000 },
             },
         }));
         m.Text.Should().Be(CanaryText);

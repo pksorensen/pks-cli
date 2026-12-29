@@ -101,7 +101,10 @@ public sealed class InboxClient(HttpClient http, string apiBase, string machine,
     {
         var body = new Dictionary<string, object?>
         {
-            ["v"] = 1, ["listener"] = listener, ["lease"] = lease, ["status"] = status,
+            ["v"] = 1,
+            ["listener"] = listener,
+            ["lease"] = lease,
+            ["status"] = status,
             ["at"] = DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(),
         };
         if (reason is not null) body["reason"] = reason;
