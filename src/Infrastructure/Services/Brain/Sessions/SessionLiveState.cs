@@ -59,6 +59,45 @@ public sealed class SessionLiveState(string? home = null)
         return open;
     }
 
+    /// Every parseable `~/.claude/sessions/<pid>.json`, unvalidated: whether the pid
+    /// is alive is the caller's question (the inbox asks it more strictly than
+    /// <see cref="OpenSessions"/> does). Only `*.json` is enumerated; the
+    /// `<pid>.<hex>.key` files beside them are never opened.
+    public IReadOnlyList<ClaudeSessionEntry> SessionEntries()
+    {
+        var list = new List<ClaudeSessionEntry>();
+        var dir = Path.Combine(_home, ".claude", "sessions");
+        if (!Directory.Exists(dir)) return list;
+        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
+        {
+            if (!file.EndsWith(".json", StringComparison.Ordinal)) continue;
+            try
+            {
+                using var doc = JsonDocument.Parse(File.ReadAllText(file));
+                var r = doc.RootElement;
+                if (r.ValueKind != JsonValueKind.Object) continue;
+                if (!r.TryGetProperty("pid", out var pidEl) || !pidEl.TryGetInt32(out var pid) || pid <= 0) continue;
+                var sid = Str(r, "sessionId");
+                if (sid.Length == 0) continue;
+                var peer = r.TryGetProperty("peerProtocol", out var pp)
+                    ? pp.ValueKind switch
+                    {
+                        JsonValueKind.Number => pp.GetRawText(),
+                        JsonValueKind.String => pp.GetString() ?? "",
+                        _ => "",
+                    }
+                    : "";
+                list.Add(new ClaudeSessionEntry(pid, sid, Str(r, "procStart"), Str(r, "cwd"), Str(r, "kind"),
+                    Str(r, "messagingSocketPath"), peer));
+            }
+            catch (JsonException) { }
+            catch (IOException) { }
+            catch (UnauthorizedAccessException) { }
+        }
+
+        return list;
+    }
+
     private static bool Alive(int pid, string procStart, string? procRoot)
     {
         if (procRoot is not null || OperatingSystem.IsLinux())
@@ -200,3 +239,14 @@ public sealed class SessionLiveState(string? home = null)
         el.ValueKind == JsonValueKind.Object && el.TryGetProperty(name, out var v) && v.ValueKind == JsonValueKind.String
             ? v.GetString() ?? "" : "";
 }
+
+/// One `~/.claude/sessions/<pid>.json` as Claude Code wrote it. The `status`
+/// field (busy/idle) is deliberately not read: nothing here may upload it.
+public sealed record ClaudeSessionEntry(
+    int Pid,
+    string SessionId,
+    string ProcStart,
+    string Cwd,
+    string Kind,
+    string MessagingSocketPath,
+    string PeerProtocol);
