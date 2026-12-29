@@ -42,6 +42,17 @@ public sealed class JobNotesTests : IDisposable
     }
 
     [Fact]
+    public async Task A_job_this_runner_still_works_on_is_left_alone()
+    {
+        var notes = new JobNotes(_directory);
+        notes.Claimed("job-1", "run-1");
+
+        Assert.Empty(await notes.ReportLeftBehindAsync(new HttpClient(new Server(this)), "https://platform.test/api", StopAsync, default, id => id == "job-1"));
+        Assert.Empty(_requests);
+        Assert.True(HasNote);
+    }
+
+    [Fact]
     public async Task A_job_that_was_reported_is_left_alone()
     {
         var notes = new JobNotes(_directory);

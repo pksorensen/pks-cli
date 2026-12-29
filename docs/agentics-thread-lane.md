@@ -18,7 +18,7 @@ volume. What is outside the volume, such as a package installed by hand, is then
 | | |
 | --- | --- |
 | What it needs | Linux, docker, a Claude login for the project, and `tmux`, `git`, `claude` and `npm` in the devcontainer |
-| `PKS_THREADS_MAX` | Threads awake at the same time, 4 by default. 0 turns them off. They do not count against the runner's jobs |
+| `PKS_THREADS_MAX` | Threads awake at the same time, 4 by default. 0 turns them off. They do not count against the runner's jobs. For threads that run as tasks (`thread-turns:v1`) it is the number of turns at the same time, at least 1 |
 | Access to code | The project's own repository and nothing else. One on GitHub needs a GitHub App, because the alternative is the token of whoever runs the runner |
 | Not for | Sponsored runners. Their projects share one Claude login, and would see each other's conversations |
 | State | `~/.pks-cli/threads/<server>-<owner>-<project>`, with the same content as the lane's below, plus `places/` with each thread's container |

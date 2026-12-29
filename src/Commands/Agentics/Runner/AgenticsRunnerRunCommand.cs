@@ -818,6 +818,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 var threads = Task.Run(() => RunThreadsAsync(registration, settings, credentialServer, cts.Token));
 
                 _jobNotes = JobNotes.For(registration.Id);
+                if (credentialServer != null && !settings.InProcess)
+                {
+                    _threadTurns = new ThreadTurnSlots(Math.Max(1, MaxThreads(Environment.GetEnvironmentVariable(MaxThreadsVariable))));
+                    TrackRunningJob(Task.Run(() => RunThreadTurnsAsync(
+                        registration, settings, credentialServer, chatLlmBackendUrl, chatLlmModelId, cts.Token)));
+                }
                 var jobsProcessed = 0;
                 await PollUntilStoppedAsync(
                     async () =>
@@ -1653,7 +1659,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         return false;
     }
 
-    private async Task<RunnerJob?> PollForJobAsync(AgenticsRunnerRegistration registration, IReadOnlyList<string> capabilities, CancellationToken ct)
+    private async Task<List<RunnerJob>> PollForJobsAsync(AgenticsRunnerRegistration registration, IReadOnlyList<string> capabilities, CancellationToken ct)
     {
         using var client = _httpClientFactory.CreateClient();
         client.DefaultRequestHeaders.Authorization =
@@ -1667,7 +1673,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         if (response.StatusCode == System.Net.HttpStatusCode.NoContent ||
             response.StatusCode == System.Net.HttpStatusCode.NotFound)
         {
-            return null;
+            return [];
         }
 
         if (!response.IsSuccessStatusCode)
@@ -1678,13 +1684,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
         var json = await response.Content.ReadAsStringAsync(ct);
         if (string.IsNullOrWhiteSpace(json) || json == "null")
-            return null;
+            return [];
 
-        var pollResponse = JsonSerializer.Deserialize<PollResponse>(json, JsonOptions);
-        if (pollResponse?.Jobs == null || pollResponse.Jobs.Count == 0)
-            return null;
-
-        return pollResponse.Jobs[0];
+        return JsonSerializer.Deserialize<PollResponse>(json, JsonOptions)?.Jobs ?? [];
     }
 
     /// <summary>
@@ -1722,7 +1724,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         }
 
         var jobsProcessed = 0;
-        var job = await PollForJobAsync(registration, capabilities, ct);
+        var job = (await PollForJobsAsync(registration, capabilities, ct)).FirstOrDefault(j => _threadTurns is null || !j.IsThreadTurn);
 
         if (job != null)
         {
@@ -4372,7 +4374,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
             foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
                 client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}",
-                taskId => StopTaskContainersAsync(registration, taskId), ct))
+                taskId => StopTaskContainersAsync(registration, taskId), ct, jobId => _threadTurns?.IsRunning(jobId) ?? false))
             {
                 _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
             }
@@ -8090,6 +8092,11 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             AgentDefinition?.JobType == "mcp_task" ||
             (Needs?.Contains(PKS.Infrastructure.Services.Runner.McpTask.McpTaskConfig.TaskCapability) ?? false) ||
             (AgentDefinition?.Needs?.Contains(PKS.Infrastructure.Services.Runner.McpTask.McpTaskConfig.TaskCapability) ?? false);
+
+        /// <summary>One message in a thread. See RunThreadTurnsAsync.</summary>
+        public bool IsThreadTurn =>
+            (Needs?.Contains(ThreadTurnsCapability) ?? false) ||
+            (AgentDefinition?.Needs?.Contains(ThreadTurnsCapability) ?? false);
 
         /// <summary>code_step job. Matched on jobType OR needs, like IsMcpTask, so it can never fall
         /// through to the agent spawn path.</summary>

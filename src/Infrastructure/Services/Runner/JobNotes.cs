@@ -41,11 +41,11 @@ public sealed class JobNotes(string directory)
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
     }
 
-    /// <summary>Call only while this runner has no job of its own running. Reports what is left behind and
-    /// returns those jobs. What the platform did not answer is tried again on the next call.
+    /// <summary>Reports what is left behind and returns those jobs. What the platform did not answer is
+    /// tried again on the next call. <paramref name="isRunning"/> names the jobs this process still works on.
     /// <paramref name="stopTask"/> stops the agent of a task: it goes on without its runner, and the job
     /// that takes over would then do the same work beside it.</summary>
-    public async Task<IReadOnlyList<string>> ReportLeftBehindAsync(HttpClient client, string baseUrl, Func<string, Task> stopTask, CancellationToken ct)
+    public async Task<IReadOnlyList<string>> ReportLeftBehindAsync(HttpClient client, string baseUrl, Func<string, Task> stopTask, CancellationToken ct, Func<string, bool>? isRunning = null)
     {
         var reported = new List<string>();
         if (!Directory.Exists(directory)) return reported;
@@ -60,7 +60,7 @@ public sealed class JobNotes(string directory)
                 Ended(Path.GetFileNameWithoutExtension(file));
                 continue;
             }
-            if (IsAnotherLiveRunner(note)) continue;
+            if (IsAnotherLiveRunner(note) || isRunning?.Invoke(note.JobId) == true) continue;
 
             var url = $"{baseUrl}/runs/{note.RunId}/jobs/{note.JobId}";
             try

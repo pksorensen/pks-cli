@@ -3,6 +3,7 @@ using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
 using PKS.Infrastructure.Services.Runner.Threads;
 using PKS.Infrastructure.Services.Security;
+using Spectre.Console;
 
 namespace PKS.Commands.Agentics.Runner;
 
@@ -31,6 +32,63 @@ public partial class AgenticsRunnerRunCommand
 
     internal static int MaxThreads(string? value) =>
         int.TryParse(value, out var max) && max >= 0 ? max : ThreadLanePolicy.DefaultAwakeLimit;
+
+    /// <summary>Null until the daemon takes thread turns beside its other jobs.</summary>
+    private ThreadTurnSlots? _threadTurns;
+
+    /// <summary>
+    /// Takes the thread turns, several at a time. A turn lasts as long as its agent works or waits for
+    /// an answer, so in the loop that takes one job at a time a single thread held up all the others.
+    /// </summary>
+    private async Task RunThreadTurnsAsync(
+        AgenticsRunnerRegistration registration, Settings settings, GitCredentialServer credentialServer,
+        string? chatLlmBackendUrl, string chatLlmModelId, CancellationToken ct)
+    {
+        var turns = _threadTurns!;
+        await PollUntilStoppedAsync(
+            async () =>
+            {
+                if (turns.IsFull || !(await _capabilityProbe.GetStatusAsync(ct)).DockerAvailable) return;
+                var capabilities = await ComputeCapabilitiesAsync(
+                    inProcess: false, chatLlmBackendUrl, chatLlmModelId, ct, registration.Profile?.Capabilities,
+                    spawnEnabled: true, mcpConfigPath: settings.McpConfig);
+                foreach (var job in await PollForJobsAsync(registration, capabilities, ct))
+                {
+                    if (!job.IsThreadTurn || !turns.TryTake(job.Id, job.AgentDef?.TaskId)) continue;
+                    TrackRunningJob(Task.Run(() => RunThreadTurnAsync(registration, job, settings, credentialServer, ct)));
+                }
+            },
+            ex => _console.MarkupLine($"[red]Polling error (threads):[/] {ex.Message.EscapeMarkup()}"),
+            TimeSpan.FromSeconds(settings.PollingInterval), ct);
+    }
+
+    private async Task RunThreadTurnAsync(
+        AgenticsRunnerRegistration registration, RunnerJob job, Settings settings, GitCredentialServer credentialServer, CancellationToken ct)
+    {
+        try
+        {
+            _console.MarkupLine($"[green]Job received:[/] {job.Id.EscapeMarkup()} (thread)");
+            System.Diagnostics.ActivityContext parent = default;
+            if (!string.IsNullOrEmpty(job.AgentDef?.Traceparent))
+                System.Diagnostics.ActivityContext.TryParse(job.AgentDef.Traceparent, null, isRemote: true, out parent);
+            using var activity = _activitySource.StartActivity("runner.execute_job", System.Diagnostics.ActivityKind.Consumer, parent);
+            activity?.SetTag("agentics.job_id", job.Id);
+            activity?.SetTag("agentics.task_id", job.AgentDef?.TaskId);
+            activity?.SetTag("agentics.assembly_line_id", job.AgentDef?.AssemblyLineId);
+            activity?.SetTag("agentics.mode", "thread");
+            await ExecuteSpawnModeAsync(registration, job, settings, credentialServer, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // Its note is still there, so the next poll reports the job as ended.
+            _console.MarkupLine($"[red]Thread job failed:[/] {job.Id.EscapeMarkup()} {ex.Message.EscapeMarkup()}");
+        }
+        finally
+        {
+            _threadTurns!.Release(job.Id);
+        }
+    }
 
     /// <summary>Never throws: the runner's own jobs matter more than its threads. When it is stopped it
     /// leaves the workers alone; the next runner finds them again.</summary>
