@@ -1,3 +1,4 @@
+#pragma warning disable CA1416 // The inbox runs on Unix sockets and file modes only; these tests do not run on Windows.
 using System;
 using System.Collections.Generic;
 using System.IO;
