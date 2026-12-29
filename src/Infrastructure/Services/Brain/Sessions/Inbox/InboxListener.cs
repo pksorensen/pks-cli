@@ -274,6 +274,18 @@ public sealed class InboxListener(
         }
 
         if (ct.IsCancellationRequested) return;
+
+        // One last look, so a line written during the final poll interval still counts.
+        if ((path ?? ClaudeTranscript.Locate(targets.Home, entry.Session, "")) is { } lastPath
+            && ClaudeTranscript.Scan(lastPath, offset, entry.Id).Evidence == TranscriptEvidence.Accepted)
+        {
+            entry.State = InboxStatus.Accepted;
+            store.Append(entry);
+            Log($"{entry.Id}: accepted");
+            await PostAsync(entry, InboxStatus.Accepted, null, final: true, ct);
+            return;
+        }
+
         entry.State = InboxStatus.Uncertain;
         store.Append(entry);
         Log($"{entry.Id}: no trace in the transcript before it expired; uncertain");

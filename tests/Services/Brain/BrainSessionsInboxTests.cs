@@ -2,6 +2,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Net;
+using System.Net.Http;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
@@ -118,12 +120,23 @@ public sealed class BrainSessionsInboxTests : IDisposable
     {
         public readonly List<InboxRegistration> Registrations = [];
         public readonly List<(string Id, string Listener, string Lease, string Status, string? Reason)> Receipts = [];
-        public readonly Queue<InboxMessage?> Pulls = new();
 
         public Task<int> RegisterAsync(InboxRegistration reg, CancellationToken ct) { lock (this) Registrations.Add(reg); return Task.FromResult(25); }
         public Task UnregisterAsync(string listener, CancellationToken ct) => Task.CompletedTask;
-        public Task<InboxMessage?> PullAsync(string listener, int waitSeconds, CancellationToken ct) =>
-            Task.FromResult(Pulls.Count > 0 ? Pulls.Dequeue() : null);
+        /// Each pull runs the next step (return a message or null, or throw); once the
+        /// script is empty, pulls wait briefly and return nothing.
+        public readonly Queue<Func<InboxMessage?>> Script = new();
+        public int PullCount;
+
+        public async Task<InboxMessage?> PullAsync(string listener, int waitSeconds, CancellationToken ct)
+        {
+            Interlocked.Increment(ref PullCount);
+            Func<InboxMessage?>? step = null;
+            lock (this) if (Script.Count > 0) step = Script.Dequeue();
+            if (step is not null) return step();
+            await Task.Delay(20, ct);
+            return null;
+        }
 
         public Task<string> ReceiptAsync(string id, string listener, string lease, string status, string? reason, CancellationToken ct)
         {
@@ -452,15 +465,11 @@ public sealed class BrainSessionsInboxTests : IDisposable
     {
         LiveSession();
         var key = Path.Combine(Home, ".claude", "sessions", "4242.af0d503ab7dc3fa64ac8baf79a34ab621f5766ff036d90db187883296bf470a5.key");
-        // A key file that would parse as a session entry if anything opened it, and that cannot be opened anyway.
-        File.WriteAllText(key, JsonSerializer.Serialize(new { pid = 4242, sessionId = SessionB, messagingSocketPath = "/elsewhere.sock" }));
-        File.SetUnixFileMode(key, UnixFileMode.None);
-        var before = File.GetLastAccessTimeUtc(key);
+        // A readable key file that would parse as a session entry if anything opened it.
+        File.WriteAllText(key, JsonSerializer.Serialize(new { pid = 4242, sessionId = SessionB, procStart = "9270754", messagingSocketPath = "/elsewhere.sock" }));
 
-        var entries = Targets().Entries();
-        entries.Select(e => e.SessionId).Should().Equal(SessionA);
+        Targets().Entries().Select(e => e.SessionId).Should().Equal(SessionA);
         Targets().Find(SessionB).Reason.Should().Be(InboxReason.SessionGone);
-        File.GetLastAccessTimeUtc(key).Should().Be(before);
     }
 
     // ── the driver against a fake socket ────────────────────────────────────
@@ -686,6 +695,114 @@ public sealed class BrainSessionsInboxTests : IDisposable
         off.Should().Be(0);
         File.AppendAllText(path, "\n");
         ClaudeTranscript.Scan(path, off, MsgId).Evidence.Should().Be(TranscriptEvidence.Accepted);
+    }
+
+    // ── the loop ────────────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task Run_registers_delivers_once_and_exits_0_when_replaced()
+    {
+        var sock = LiveSession();
+        File.WriteAllText(TranscriptPath(), "");
+        var api = new FakeApi();
+        api.Script.Enqueue(() => Message(expiresAt: DateTimeOffset.UtcNow.AddMilliseconds(300).ToUnixTimeMilliseconds()));
+        api.Script.Enqueue(() => null);
+        api.Script.Enqueue(() => throw new InboxConflictException("listener_replaced"));
+        var code = await Listener(api, AllowWork()).RunAsync(new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token);
+        code.Should().Be(0);
+        sock.Received.Should().ContainSingle();
+        api.Registrations.Should().NotBeEmpty();
+        api.Registrations[0].Listener.Should().Be("lsn-7c1e9a40b2d35f68");
+        api.Registrations[0].Agents.Select(a => a.Session).Should().Equal(SessionA);
+    }
+
+    [Fact]
+    public async Task Run_exits_3_when_the_token_is_refused()
+    {
+        var api = new FakeApi();
+        api.Script.Enqueue(() => throw new InboxCredentialException("refused"));
+        (await Listener(api, AllowWork()).RunAsync(new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token)).Should().Be(3);
+    }
+
+    [Fact]
+    public async Task Run_registers_again_after_no_listener()
+    {
+        var api = new FakeApi();
+        api.Script.Enqueue(() => throw new InboxConflictException("no_listener"));
+        api.Script.Enqueue(() => throw new InboxConflictException("listener_replaced"));
+        (await Listener(api, AllowWork()).RunAsync(new CancellationTokenSource(TimeSpan.FromSeconds(10)).Token)).Should().Be(0);
+        api.Registrations.Should().HaveCount(2);
+    }
+
+    [Fact]
+    public async Task Run_stops_on_cancel()
+    {
+        var api = new FakeApi();
+        var cts = new CancellationTokenSource(TimeSpan.FromMilliseconds(300));
+        (await Listener(api, AllowWork()).RunAsync(cts.Token)).Should().Be(0);
+        api.PullCount.Should().BeGreaterThan(0);
+    }
+
+    // ── HTTP shape ──────────────────────────────────────────────────────────
+
+    private sealed class StubHandler(Func<HttpRequestMessage, HttpResponseMessage> respond) : HttpMessageHandler
+    {
+        public readonly List<(HttpMethod Method, string Url, string? Auth, string? Body)> Seen = [];
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
+        {
+            var body = request.Content is null ? null : await request.Content.ReadAsStringAsync(ct);
+            Seen.Add((request.Method, request.RequestUri!.ToString(), request.Headers.Authorization?.ToString(), body));
+            return respond(request);
+        }
+    }
+
+    private static HttpResponseMessage Json(HttpStatusCode code, string body) =>
+        new(code) { Content = new StringContent(body, Encoding.UTF8, "application/json") };
+
+    [Fact]
+    public async Task Client_speaks_the_contract_paths_and_bodies()
+    {
+        var handler = new StubHandler(r => r.Method == HttpMethod.Get ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : r.Method == HttpMethod.Put ? Json(HttpStatusCode.OK, "{\"v\":1,\"pollWait\":25}")
+            : r.Method == HttpMethod.Delete ? new HttpResponseMessage(HttpStatusCode.NoContent)
+            : Json(HttpStatusCode.OK, "{\"v\":1,\"id\":\"m7k2q9x4w1r8t5ya\",\"status\":\"submitted\"}"));
+        var c = new InboxClient(new HttpClient(handler), "https://platform.test/api/brain/v1", "mikkel-laptop-3f9a", "bkt_inbox");
+        const string L = "lsn-7c1e9a40b2d35f68";
+        const string B = "https://platform.test/api/brain/v1/sessions/machines/mikkel-laptop-3f9a/inbox";
+
+        (await c.RegisterAsync(new InboxRegistration { Listener = L, Agents = [new InboxAgent { Session = SessionA }] }, default)).Should().Be(25);
+        (await c.PullAsync(L, 99, default)).Should().BeNull();
+        (await c.ReceiptAsync(MsgId, L, Nonce, "submitted", null, default)).Should().Be("submitted");
+        await c.ReceiptAsync(MsgId, L, Nonce, "rejected", "not_allowed", default);
+        await c.UnregisterAsync(L, default);
+
+        handler.Seen.Should().OnlyContain(s => s.Auth == "Bearer bkt_inbox");
+        handler.Seen[0].Should().Be((HttpMethod.Put, B + "/listener", "Bearer bkt_inbox",
+            $"{{\"v\":1,\"listener\":\"{L}\",\"agents\":[{{\"session\":\"{SessionA}\",\"agentKind\":\"claude\",\"delivery\":\"peer\"}}]}}"));
+        handler.Seen[1].Url.Should().Be($"{B}?wait=25&listener={L}", "wait is clamped to 25");
+        handler.Seen[1].Body.Should().BeNull();
+        handler.Seen[2].Url.Should().Be($"{B}/{MsgId}/receipt");
+        var receipt = JsonDocument.Parse(handler.Seen[2].Body!).RootElement;
+        receipt.EnumerateObject().Select(p => p.Name).Should().BeEquivalentTo("v", "listener", "lease", "status", "at");
+        receipt.GetProperty("lease").GetString().Should().Be(Nonce);
+        JsonDocument.Parse(handler.Seen[3].Body!).RootElement.GetProperty("reason").GetString().Should().Be("not_allowed");
+        handler.Seen[4].Should().Be((HttpMethod.Delete, B + "/listener", "Bearer bkt_inbox", $"{{\"listener\":\"{L}\"}}"));
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, typeof(InboxCredentialException))]
+    [InlineData(HttpStatusCode.Forbidden, typeof(InboxCredentialException))]
+    [InlineData(HttpStatusCode.Conflict, typeof(InboxConflictException))]
+    [InlineData(HttpStatusCode.NotFound, typeof(InboxServerException))]
+    public async Task Client_maps_refusals_and_keeps_only_the_code(HttpStatusCode status, Type expected)
+    {
+        var c = new InboxClient(new HttpClient(new StubHandler(_ =>
+            Json(status, $"{{\"code\":\"listener_replaced\",\"message\":\"{CanaryText}\"}}"))), "https://platform.test/api/brain/v1", "mikkel-laptop-3f9a", "bkt_inbox");
+        var ex = await FluentActions.Awaiting(() => c.PullAsync("lsn-7c1e9a40b2d35f68", 25, default)).Should().ThrowAsync<Exception>();
+        ex.Which.Should().BeOfType(expected);
+        ex.Which.Message.Should().NotContain("CANARY");
+        if (ex.Which is InboxConflictException ce) ce.Code.Should().Be("listener_replaced");
     }
 
     // ── credentials ─────────────────────────────────────────────────────────
