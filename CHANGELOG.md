@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.49.0](https://github.com/pksorensen/pks-cli/compare/v7.48.0...v7.49.0) (2026-12-29)
+
+
+### Features
+
+* **brain:** Tråde inbox — `pks brain sessions listen` and `inbox` commands ([f095be6](https://github.com/pksorensen/pks-cli/commit/f095be65eb2592b9eb3c3ad7871a30eb2d3547a3))
+* **runner:** Agentics Runner for Windows, and a first job and Claude login that beginners can finish ([549b7cf](https://github.com/pksorensen/pks-cli/commit/549b7cffa8fac991da6e6468c6eb308659ee964f))
+
+
+### Bug Fixes
+
+* **brain:** inbox refuses a session without procStart, matches the id line exactly, honours the server's poll wait ([ca1d33c](https://github.com/pksorensen/pks-cli/commit/ca1d33c05298d8d007597ba1eb9f9338bd14e11d))
+
 ## [7.48.0](https://github.com/pksorensen/pks-cli/compare/v7.47.0...v7.48.0) (2026-12-29)
 
 
