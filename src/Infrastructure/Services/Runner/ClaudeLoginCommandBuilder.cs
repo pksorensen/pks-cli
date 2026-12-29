@@ -1,10 +1,11 @@
+using System.Text;
 using System.Text.RegularExpressions;
 
 namespace PKS.Infrastructure.Services.Runner;
 
 /// <summary>
 /// Pure argv builder for <c>pks agentics runner claude-login</c> (docs/remote-runner-targets-plan.md
-/// Phase 5, work item 2). Builds an interactive <c>docker run -it</c> that opens a Claude Code login
+/// Phase 5, work item 2). Builds an interactive <c>docker run -it</c> that runs <c>claude auth login</c>
 /// inside a one-off container, mounting the same <c>pks-claude-*</c> volume (see
 /// <see cref="ClaudeCredentialVolumes"/>) a job spawn mounts at
 /// <see cref="ClaudeCredentialVolumes.MountTarget"/> -- so a login here is exactly what a later
@@ -17,8 +18,32 @@ namespace PKS.Infrastructure.Services.Runner;
 /// </summary>
 public static class ClaudeLoginCommandBuilder
 {
-    private const string RemoteImage = "node:22"; // Node 20 pins npm to claude 2.1.197 -- see ClaudeRuntimeCheck.
+    // Node 20 pins npm to claude 2.1.197 -- see ClaudeRuntimeCheck. Slim, because this image is
+    // downloaded while somebody waits: about a fifth of the size of node:22, and nothing here needs more.
+    private const string RemoteImage = "node:22-bookworm-slim";
     private const string ConfigDir = ClaudeCredentialVolumes.MountTarget;
+
+    /// <summary>
+    /// <c>claude auth login</c> leaves this out, and without it an interactive claude opens on the
+    /// theme picker even though it is signed in -- in a job that is a question nobody answers.
+    /// Merged, so whatever else claude keeps in the file survives.
+    /// </summary>
+    private const string SeedOnboardingScript =
+        "const fs=require('fs'),p='" + ConfigDir + "/.claude.json';" +
+        "const j=fs.existsSync(p)?JSON.parse(fs.readFileSync(p,'utf8')):{};" +
+        "j.hasCompletedOnboarding=true;" +
+        "fs.writeFileSync(p,JSON.stringify(j,null,2),{mode:0o600});";
+
+    /// <summary>
+    /// Exits 0 when the volume holds a login claude can still use. Reads the file instead of asking
+    /// <c>claude auth status</c>, which would mean installing claude on every check, and which
+    /// rewrites the credential when the token has expired. It cannot see a login that was revoked on
+    /// Anthropic's side; claude blanks the token the first time that is refused, and then this says no.
+    /// </summary>
+    private const string CheckScript =
+        "const c=JSON.parse(require('fs').readFileSync('" + ConfigDir + "/.credentials.json','utf8')).claudeAiOauth||{};" +
+        "const live=c.refreshToken?!(c.refreshTokenExpiresAt<Date.now()):c.expiresAt>Date.now();" +
+        "process.exit(c.accessToken&&live?0:1);";
 
     /// <summary>
     /// What runs inside the one-off container. Two things it must not get wrong:
@@ -27,11 +52,31 @@ public static class ClaudeLoginCommandBuilder
     /// its credential file on every OAuth refresh. A volume seeded by root comes back as
     /// <c>Permission denied</c> on refresh, which surfaces in the job as "OAuth session expired" and
     /// sends you chasing a stale token that is in fact perfectly good.
+    /// The exit code is the answer to "is this volume logged in now", so a caller can trust 0.
     /// </summary>
-    private const string LoginScript =
-        "npm install -g @anthropic-ai/claude-code >/dev/null 2>&1 && " +
-        "mkdir -p " + ConfigDir + " && chown -R node:node " + ConfigDir + " && " +
-        "exec su node -c \"CLAUDE_CONFIG_DIR=" + ConfigDir + " claude\"";
+    private static readonly string LoginScript =
+        "echo 'Fetching Claude Code. This can take a few minutes.'; " +
+        // Not redirected: npm shows that it is working only when both stdout and stderr are a terminal.
+        "npm install -g @anthropic-ai/claude-code --no-fund --no-audit --no-update-notifier --loglevel=error || " +
+        "{ echo 'Claude Code could not be installed. See the npm error above.' >&2; exit 1; }; " +
+        "mkdir -p " + ConfigDir + " && chown -R node:node " + ConfigDir + " || exit 1; " +
+        AsNode("claude auth login --claudeai") + " || exit 1; " +
+        AsNode(NodeEval(SeedOnboardingScript)) + " || exit 1; " +
+        AsNode("claude auth status") + " >/dev/null || " +
+        "{ echo 'Claude is not logged in.' >&2; exit 1; }";
+
+    private static string AsNode(string command) =>
+        $"su node -c \"CLAUDE_CONFIG_DIR={ConfigDir} {command}\"";
+
+    /// <summary>
+    /// <c>node -e</c> for a script that has to get through several shells. Base64 has no spaces,
+    /// quotes or dollar signs, so nothing on the way can take it apart.
+    /// </summary>
+    private static string NodeEval(string script) => $"node -e '{EvalFirstArgument}' {Encode(script)}";
+
+    private const string EvalFirstArgument = "eval(atob(process.argv[1]))";
+
+    private static string Encode(string script) => Convert.ToBase64String(Encoding.UTF8.GetBytes(script));
 
     /// <summary>
     /// The <c>docker</c> argv (without the executable name) that opens the login container for
@@ -86,6 +131,17 @@ public static class ClaudeLoginCommandBuilder
 
         return ("ssh", args);
     }
+
+    /// <summary>
+    /// The <c>docker</c> argv behind <c>--check</c>. No terminal, no network and a read-only mount: it
+    /// may run beside a job that is using the volume. No element holds a space or a quote.
+    /// </summary>
+    public static IReadOnlyList<string> BuildLocalCheck(string volumeName) =>
+    [
+        "run", "--rm", "--network", "none",
+        "-v", $"{volumeName}:{ConfigDir}:ro",
+        RemoteImage, "node", "-e", EvalFirstArgument, Encode(CheckScript),
+    ];
 
     private static string BuildRemoteCommand(string volumeName) =>
         "docker " + string.Join(" ", BuildDockerArgs(volumeName).Select(ShellQuote));

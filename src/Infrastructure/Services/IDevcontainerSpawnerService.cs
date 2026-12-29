@@ -12,8 +12,9 @@ public interface IDevcontainerSpawnerService
     /// </summary>
     /// <param name="options">Spawn configuration options</param>
     /// <param name="onProgress">Optional callback invoked with progress status messages</param>
+    /// <param name="ct">Gives up at the next step, or at once during the clone and <c>devcontainer up</c>. The result is then a failure</param>
     /// <returns>Result of the spawn operation including container ID and status</returns>
-    Task<DevcontainerSpawnResult> SpawnLocalAsync(DevcontainerSpawnOptions options, Action<string>? onProgress = null);
+    Task<DevcontainerSpawnResult> SpawnLocalAsync(DevcontainerSpawnOptions options, Action<string>? onProgress = null, CancellationToken ct = default);
 
     /// <summary>
     /// Checks if Docker is available and running

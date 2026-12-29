@@ -321,6 +321,70 @@ jobs:
             "https://agentics.dk/api/releases/${REC}/publish" >/dev/null
           echo "published ${REC}"
 
+  # ============================================================
+  # The Windows runner: a WSL distro with Docker and this pks, for
+  #   irm "https://agentics.dk/install/runner.ps1?project=<owner>/<project>" | iex
+  # The tar.gz goes on the GitHub release; the json that points at it goes
+  # on the same agentics.dk record publish-agentics made. That record takes
+  # attachments after it is published, so this job runs afterwards and
+  # nothing waits for it: if it fails, the CLI release stands, and the
+  # job can be run again.
+  # ============================================================
+  publish-wsl-distro:
+    name: Publish Windows runner (WSL)
+    needs: [release-please, build-npm-binaries, publish-agentics]
+    if: needs.release-please.outputs.cli_release_created == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    continue-on-error: true
+    permissions:
+      contents: write # upload to the GitHub release
+      id-token: write # publish to agentics.dk
+    env:
+      VERSION: ${{ needs.release-please.outputs.cli_version }}
+      TAG: ${{ needs.release-please.outputs.cli_tag_name }}
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+        with:
+          ref: ${{ needs.release-please.outputs.cli_tag_name }}
+
+      - name: Download pks for Linux
+        uses: actions/download-artifact@v4
+        with:
+          name: pks-linux-x64
+          path: artifacts
+
+      - name: Build
+        run: |
+          set -euo pipefail
+          pks=$(find artifacts -type f -name pks-cli | head -n1)
+          [ -n "$pks" ] || { echo "::error::binary missing in pks-linux-x64"; exit 1; }
+          bash wsl/build.sh "$pks" "$VERSION" dist
+
+      - name: Test
+        run: bash wsl/test.sh "dist/agentics-runner_${VERSION}_amd64.tar.gz"
+
+      - name: Upload to the GitHub release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: gh release upload "$TAG" "dist/agentics-runner_${VERSION}_amd64.tar.gz" --clobber
+
+      # Last: once this file is there, the install script uses the new version.
+      - name: Publish to agentics.dk release store
+        run: |
+          set -euo pipefail
+          OIDC=$(curl -fsS -H "Authorization: Bearer ${ACTIONS_ID_TOKEN_REQUEST_TOKEN}" \
+            "${ACTIONS_ID_TOKEN_REQUEST_URL}&audience=https://agentics.dk/releases" | jq -r '.value')
+          [ -n "$OIDC" ] && [ "$OIDC" != "null" ] || { echo "::error::failed to mint OIDC token"; exit 1; }
+          f="pks-cli_${VERSION}_wsl.json"
+          curl -fsS -X PUT -H "Authorization: Bearer ${OIDC}" --data-binary @"dist/$f" \
+            "https://agentics.dk/api/releases/pks-cli-${VERSION}/attachments/$f"
+
+      - name: Say so when it failed
+        if: failure()
+        run: echo "::warning::The Windows runner was not published for ${VERSION}. The CLI release is fine. Run this job again."
+
   create-npm-packages:
     name: Create npm packages
     needs: [release-please, build-npm-binaries]

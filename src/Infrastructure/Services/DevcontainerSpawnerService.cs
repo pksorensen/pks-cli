@@ -26,6 +26,17 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
     private readonly PKS.Infrastructure.Services.Templates.IDevcontainerTemplateRendererService? _templateRenderer;
 
     /// <summary>
+    /// For steps that download on a machine's first job. The bootstrap image alone is several hundred
+    /// MB, which an ordinary home connection does not fetch within the default 120 seconds.
+    /// </summary>
+    internal const int DownloadTimeoutSeconds = 1800;
+
+    /// <summary>
+    /// <c>devcontainer up</c> pulls or builds the project's own image, which can be several GB.
+    /// </summary>
+    internal const int DevcontainerUpTimeoutSeconds = 3600;
+
+    /// <summary>
     /// Initializes a new instance of the <see cref="DevcontainerSpawnerService"/> class
     /// </summary>
     /// <param name="logger">Logger for diagnostic output</param>
@@ -51,7 +62,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
     }
 
     /// <inheritdoc/>
-    public async Task<DevcontainerSpawnResult> SpawnLocalAsync(DevcontainerSpawnOptions options, Action<string>? onProgress = null)
+    public async Task<DevcontainerSpawnResult> SpawnLocalAsync(DevcontainerSpawnOptions options, Action<string>? onProgress = null, CancellationToken ct = default)
     {
         var startTime = DateTime.UtcNow;
         var result = new DevcontainerSpawnResult
@@ -270,7 +281,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                 _logger.LogInformation("Ensuring bootstrap image...");
                 result.CompletedStep = DevcontainerSpawnStep.BootstrapImageCheck;
 
-                var imageResult = await EnsureBootstrapImageAsync();
+                var imageResult = await EnsureBootstrapImageAsync(onProgress);
                 if (!imageResult.Success)
                 {
                     result.Success = false;
@@ -284,6 +295,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                 {
                     _logger.LogInformation("Bootstrap image built in {Duration}s", imageResult.BuildDuration.TotalSeconds);
                 }
+
+                ct.ThrowIfCancellationRequested();
 
                 // Step 5: Start bootstrap container
                 onProgress?.Invoke("Starting bootstrap container...");
@@ -327,7 +340,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                         options.GitBranch,
                         options.ProjectName,
                         onProgress,
-                        options.CredentialSocketPath);
+                        options.CredentialSocketPath,
+                        ct);
 
                     _logger.LogInformation("Repository cloned into volume");
                 }
@@ -360,12 +374,14 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                     options.ProjectName,
                     onProgress);
 
+                ct.ThrowIfCancellationRequested();
+
                 // Step 7: Run devcontainer up inside bootstrap container
                 onProgress?.Invoke("Running devcontainer up (this may take several minutes)...");
                 _logger.LogInformation("Running devcontainer up in bootstrap container...");
                 result.CompletedStep = DevcontainerSpawnStep.DevcontainerUp;
 
-                upResult = await RunDevcontainerUpInBootstrapAsync(
+                upResult = await WithStillWorkingAsync(RunDevcontainerUpInBootstrapAsync(
                     bootstrapContainer.ContainerId,
                     $"/workspaces/{options.ProjectName}",
                     volumeName,
@@ -384,7 +400,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                     options.MemoryBytes,
                     options.ClaudeCredentialVolumeName,
                     options.VaultIdentityVolumeName,
-                    options.JobToken);
+                    options.JobToken,
+                    ct), "devcontainer up", onProgress);
 
                 if (upResult.Outcome != "success")
                 {
@@ -502,7 +519,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         }
         catch (Exception ex)
         {
-            _logger.LogError(ex, "Devcontainer spawn failed at step {Step}", result.CompletedStep);
+            if (!ct.IsCancellationRequested)
+                _logger.LogError(ex, "Devcontainer spawn failed at step {Step}", result.CompletedStep);
 
             // Extract CLI output from exception message if available
             // The exception message from RunDevcontainerUpInBootstrapAsync contains both stdout and stderr
@@ -558,7 +576,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             if (bootstrapContainer != null)
             {
                 _logger.LogInformation("Cleaning up bootstrap container...");
-                await StopBootstrapContainerAsync(bootstrapContainer.ContainerId);
+                // On a stop this is also what ends `devcontainer up`, which runs inside it.
+                await StopBootstrapContainerAsync(bootstrapContainer.ContainerId, stopFirst: !ct.IsCancellationRequested);
             }
         }
     }
@@ -872,10 +891,12 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
     /// <summary>
     /// Ensures the PKS bootstrap image is available, building it if necessary
     /// </summary>
+    /// <param name="onProgress">Told when the image has to be built, and every minute while it is</param>
     /// <param name="imageName">Name of the bootstrap image (default: pks-devcontainer-bootstrap)</param>
     /// <param name="imageTag">Tag for the bootstrap image (default: latest)</param>
     /// <returns>Result containing success status and image ID</returns>
-    private async Task<BootstrapImageResult> EnsureBootstrapImageAsync(
+    internal async Task<BootstrapImageResult> EnsureBootstrapImageAsync(
+        Action<string>? onProgress = null,
         string imageName = "pks-devcontainer-bootstrap",
         string imageTag = "latest")
     {
@@ -958,7 +979,10 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                 _logger.LogInformation("Building bootstrap image: {ImageName}", fullImageName);
 
                 var buildArgs = $"build -t {fullImageName} \"{tempBuildContext}\"";
-                var buildOutput = await RunDockerCommandAsync(buildArgs);
+                onProgress?.Invoke(
+                    "First job on this machine: building the bootstrap image. It downloads several hundred MB and can take 10 minutes or more.");
+                var buildOutput = await WithStillWorkingAsync(
+                    RunDockerCommandAsync(buildArgs, DownloadTimeoutSeconds), "building the bootstrap image", onProgress);
 
                 _logger.LogDebug("Docker build output: {Output}", buildOutput);
 
@@ -1657,7 +1681,8 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             // Create and start container with volume mounted (use tail -f to keep it running)
             var volumeMountPath = "/workspaces";
             var containerId = await RunDockerCommandAsync(
-                $"run -d --name {tempContainerName} -v {volumeName}:{volumeMountPath} alpine:latest tail -f /dev/null");
+                $"run -d --name {tempContainerName} -v {volumeName}:{volumeMountPath} alpine:latest tail -f /dev/null",
+                DownloadTimeoutSeconds);
 
             _logger.LogDebug("Started temporary container: {ContainerId}", containerId.Trim());
 
@@ -1674,7 +1699,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             var escapedLocalPath = localPath.Replace("\"", "\\\"");
             var tarCommand = $"tar -C \"{escapedLocalPath}\" -cf - . | docker exec -i {tempContainerName} tar -C {containerPath} -xf -";
             _logger.LogDebug("Executing tar command: {TarCommand}", tarCommand);
-            await RunCommandAsync("/bin/bash", $"-c \"{tarCommand}\"", timeoutSeconds: 60);
+            await RunCommandAsync("/bin/bash", $"-c \"{tarCommand}\"", timeoutSeconds: DownloadTimeoutSeconds);
 
             // Stop the container
             await RunDockerCommandAsync($"container stop {tempContainerName}");
@@ -1768,7 +1793,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         var output = await RunCommandAsync(
             "devcontainer",
             $"up --workspace-folder \"{workspaceFolder}\"",
-            timeoutSeconds: 300, // 5 minute timeout
+            timeoutSeconds: DevcontainerUpTimeoutSeconds,
             workingDirectory: workspaceFolder);
 
         // Parse JSON output
@@ -1856,15 +1881,29 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
     /// <summary>
     /// Runs a docker CLI command
     /// </summary>
-    private async Task<string> RunDockerCommandAsync(string arguments)
+    private async Task<string> RunDockerCommandAsync(string arguments, int timeoutSeconds = 120)
     {
-        return await RunCommandAsync("docker", arguments);
+        return await RunCommandAsync("docker", arguments, timeoutSeconds);
+    }
+
+    /// <summary>
+    /// Awaits <paramref name="work"/> and says once a minute that it is still going. These steps
+    /// print nothing for many minutes on a first job, which looks the same as a hang.
+    /// </summary>
+    internal static async Task<T> WithStillWorkingAsync<T>(
+        Task<T> work, string what, Action<string>? onProgress, TimeSpan? interval = null)
+    {
+        var started = Stopwatch.StartNew();
+        while (onProgress != null && await Task.WhenAny(work, Task.Delay(interval ?? TimeSpan.FromMinutes(1))) != work)
+            onProgress($"Still working: {what} ({started.Elapsed.TotalMinutes:F0} min)");
+
+        return await work;
     }
 
     /// <summary>
     /// Runs a command and returns its output
     /// </summary>
-    private async Task<string> RunCommandAsync(string fileName, string arguments, int timeoutSeconds = 120, string? workingDirectory = null)
+    internal virtual async Task<string> RunCommandAsync(string fileName, string arguments, int timeoutSeconds = 120, string? workingDirectory = null)
     {
         // On Windows, we need different handling for different commands:
         // - devcontainer: Run directly - its .cmd wrapper handles bash/Git Bash
@@ -1946,7 +1985,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         {
             try
             {
-                process.Kill();
+                process.Kill(entireProcessTree: true);
             }
             catch
             {
@@ -2072,14 +2111,16 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
     /// Docker daemon uses the image's <c>USER</c>, which is root for stock devcontainer images —
     /// fine for bootstrap plumbing, wrong for anything that should run as the workspace owner.
     /// </param>
+    /// <param name="ct">Stops waiting and throws. The command itself ends with the container</param>
     /// <returns>Result of the command execution including output and exit code</returns>
-    private async Task<BootstrapExecutionResult> ExecuteInBootstrapAsync(
+    internal async Task<BootstrapExecutionResult> ExecuteInBootstrapAsync(
         string containerId,
         string command,
         string? workingDir = null,
         int timeoutSeconds = 120,
         Action<string>? onOutput = null,
-        string? user = null)
+        string? user = null,
+        CancellationToken ct = default)
     {
         var startTime = DateTime.UtcNow;
         _logger.LogDebug("Executing command in bootstrap container {ContainerId} as {User}: {Command}",
@@ -2109,13 +2150,14 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
             var outputBuilder = new StringBuilder();
             var errorBuilder = new StringBuilder();
 
-            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(timeoutSeconds));
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
 
             try
             {
                 await ReadOutputToEndAsync(stream, outputBuilder, errorBuilder, cts.Token, onOutput);
             }
-            catch (OperationCanceledException)
+            catch (OperationCanceledException) when (!ct.IsCancellationRequested)
             {
                 _logger.LogWarning("Command execution timed out after {Timeout} seconds", timeoutSeconds);
                 return new BootstrapExecutionResult
@@ -2146,7 +2188,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                 Duration = DateTime.UtcNow - startTime
             };
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogError(ex, "Error executing command in bootstrap container");
             return new BootstrapExecutionResult
@@ -2222,7 +2264,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         _logger.LogDebug("Created destination directory: {DestPath}", destPath);
 
         // Use docker cp to copy files to bootstrap container
-        await RunDockerCommandAsync($"cp \"{sourcePath}/.\" {bootstrapContainerId}:{destPath}");
+        await RunDockerCommandAsync($"cp \"{sourcePath}/.\" {bootstrapContainerId}:{destPath}", DownloadTimeoutSeconds);
 
         _logger.LogDebug("Files copied to bootstrap container");
 
@@ -2950,7 +2992,8 @@ DEVCONTAINER_EOF";
         long? memoryBytes = null,
         string? claudeCredentialVolumeName = null,
         string? vaultIdentityVolumeName = null,
-        string? jobToken = null)
+        string? jobToken = null,
+        CancellationToken ct = default)
     {
         _logger.LogDebug("Running devcontainer up in bootstrap container: {WorkspaceFolder}", workspaceFolder);
 
@@ -3137,8 +3180,8 @@ DEVCONTAINER_EOF";
         if (removeExistingContainer)
             devcontainerCommand += " --remove-existing-container";
 
-        // Execute using ExecuteInBootstrapAsync with 1800 second timeout (30 minutes)
-        // Increased timeout to allow for full Dockerfile builds from scratch
+        // Execute using ExecuteInBootstrapAsync with a timeout that leaves room for pulling a
+        // multi-GB image or a full Dockerfile build from scratch.
         // Set working directory so initializeCommand can access relative paths
         //
         // If buildLogPath is set, stream output to the log file in real-time so the user can
@@ -3173,8 +3216,9 @@ DEVCONTAINER_EOF";
                 bootstrapContainerId,
                 devcontainerCommand,
                 workingDir: workspaceFolder,
-                timeoutSeconds: 1800,
-                onOutput: logWriter != null ? chunk => logWriter.Write(chunk) : null);
+                timeoutSeconds: DevcontainerUpTimeoutSeconds,
+                onOutput: logWriter != null ? chunk => logWriter.Write(chunk) : null,
+                ct: ct);
 
             if (logWriter != null)
             {
@@ -3189,7 +3233,8 @@ DEVCONTAINER_EOF";
                 bootstrapContainerId,
                 devcontainerCommand,
                 workingDir: workspaceFolder,
-                timeoutSeconds: 1800);
+                timeoutSeconds: DevcontainerUpTimeoutSeconds,
+                ct: ct);
         }
 
         if (!result.Success)
@@ -3506,7 +3551,8 @@ DEVCONTAINER_EOF";
         string branch,
         string projectName,
         Action<string>? onProgress,
-        string? credentialSocketDir = null)
+        string? credentialSocketDir = null,
+        CancellationToken ct = default)
     {
         // The URL `origin` is reset to once the clone succeeds, so the credential never lands in
         // the volume's .git/config and later fetches go back through the credential helper. It is
@@ -3548,9 +3594,10 @@ DEVCONTAINER_EOF";
             await _dockerClient.Images.CreateImageAsync(
                 new Docker.DotNet.Models.ImagesCreateParameters { FromImage = "alpine/git", Tag = "latest" },
                 null,
-                new Progress<Docker.DotNet.Models.JSONMessage>());
+                new Progress<Docker.DotNet.Models.JSONMessage>(),
+                ct);
         }
-        catch (Exception ex)
+        catch (Exception ex) when (!ct.IsCancellationRequested)
         {
             _logger.LogDebug(ex, "Failed to pull alpine/git, attempting to use cached image");
         }
@@ -3586,8 +3633,9 @@ DEVCONTAINER_EOF";
         {
             await _dockerClient.Containers.StartContainerAsync(containerId, new ContainerStartParameters());
 
-            // Wait up to 5 minutes for the clone to finish
-            using var cts = new CancellationTokenSource(TimeSpan.FromMinutes(5));
+            // A big repository on a slow connection takes a while, and a first job is often both.
+            using var cts = CancellationTokenSource.CreateLinkedTokenSource(ct);
+            cts.CancelAfter(TimeSpan.FromSeconds(DownloadTimeoutSeconds));
             var waitResponse = await _dockerClient.Containers.WaitContainerAsync(containerId, cts.Token);
 
             if (waitResponse.StatusCode != 0)
@@ -3656,19 +3704,21 @@ DEVCONTAINER_EOF";
     /// </summary>
     /// <param name="containerId">ID of the bootstrap container to stop</param>
     /// <param name="remove">Whether to remove the container after stopping (default: true)</param>
-    private async Task StopBootstrapContainerAsync(string containerId, bool remove = true)
+    /// <param name="stopFirst">False kills it at once. It never reacts to a stop, so stopping takes the full 10 seconds</param>
+    private async Task StopBootstrapContainerAsync(string containerId, bool remove = true, bool stopFirst = true)
     {
         try
         {
             _logger.LogDebug("Stopping bootstrap container: {ContainerId}", containerId);
 
             // Stop container with timeout
-            await _dockerClient.Containers.StopContainerAsync(
-                containerId,
-                new ContainerStopParameters
-                {
-                    WaitBeforeKillSeconds = 10
-                });
+            if (stopFirst)
+                await _dockerClient.Containers.StopContainerAsync(
+                    containerId,
+                    new ContainerStopParameters
+                    {
+                        WaitBeforeKillSeconds = 10
+                    });
 
             if (remove)
             {

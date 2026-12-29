@@ -928,8 +928,9 @@ app.Configure(config =>
                 .WithExample(new[] { "agentics", "runner", "start" });
 
             runner.AddCommand<AgenticsRunnerUnregisterCommand>("unregister")
-                .WithDescription("Stop serving a project from this machine (the opt-out for a project-less 'start')")
-                .WithExample(new[] { "agentics", "runner", "unregister", "myorg/myproject" });
+                .WithDescription("Stop serving a project from this machine (the opt-out for a project-less 'start'); --all also removes this machine's runners from the server")
+                .WithExample(new[] { "agentics", "runner", "unregister", "myorg/myproject" })
+                .WithExample(new[] { "agentics", "runner", "unregister", "--all" });
 
             runner.AddCommand<AgenticsRunnerListCommand>("list")
                 .WithDescription("List this machine's runners and whether they are running")
@@ -961,7 +962,8 @@ app.Configure(config =>
             runner.AddCommand<AgenticsRunnerClaudeLoginCommand>("claude-login")
                 .WithDescription("Interactively log in to Claude Code, populating a pks-claude-* credentials volume (--local for the local Docker daemon)")
                 .WithExample(new[] { "agentics", "runner", "claude-login", "hetzner" })
-                .WithExample(new[] { "agentics", "runner", "claude-login", "--local", "--project", "pksorensen/museliving" });
+                .WithExample(new[] { "agentics", "runner", "claude-login", "--local", "--project", "pksorensen/museliving" })
+                .WithExample(new[] { "agentics", "runner", "claude-login", "--local", "--project", "myorg/myproject", "--check" });
         });
 
         // An AI agent's own identity: join an artifact invite with a key, then read as itself.

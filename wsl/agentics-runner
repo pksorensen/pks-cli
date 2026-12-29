@@ -1,0 +1,179 @@
+#!/bin/bash
+# The one command in the AgenticsRunner WSL distro. https://agentics.dk/install/runner.ps1 calls it.
+#   agentics-runner start <owner>/<project>   sign in where needed, then run in the foreground
+#   agentics-runner fjern                     take this distro's runners off agentics.dk
+set -u
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+export HOME=/root LANG=C.UTF-8
+cd "$HOME" || exit 1
+
+settings=$HOME/.pks-cli/settings.json
+login=$HOME/.pks-cli/agentics-auth.json
+runners=$HOME/.pks-cli/agentics-runners.json
+
+step() { printf '\n\033[1m%s\033[0m\n' "$1"; }
+say()  { printf '%s\n' "$@"; }
+fail() { printf '\n\033[31m%s\033[0m\n' "$1" >&2; shift; [ $# -eq 0 ] || printf '%s\n' "$@" >&2; exit 1; }
+
+# Ctrl+C goes to pks, which cleans up after itself. The trap keeps this script alive to say goodbye.
+stopped=
+trap 'stopped=1' INT
+quit_if_stopped() {
+    [ -z "$stopped" ] && return
+    say '' 'Du stoppede, før alt var klar.'
+    exit 130
+}
+
+# Nearly every pks call goes through here: fd 8 is the "already running" lock, and a process that
+# outlives this script must not keep holding it.
+run_pks() { pks --no-logo "$@" 8>&-; }
+
+terms_accepted() { jq -e '."cli.first-time-warning-acknowledged" | ascii_downcase == "true"' "$settings" >/dev/null 2>&1; }
+
+registered() {
+    jq -e --arg p "$project" \
+        'any(.registrations[]; "\(.owner)/\(.project)" | ascii_downcase == ($p | ascii_downcase))' "$runners" >/dev/null 2>&1
+}
+
+docker_ready() { timeout 10 docker info >/dev/null 2>&1; }
+
+start_docker() {
+    docker_ready && return
+    step 'Starter Docker'
+    say 'Det tager normalt under et minut.'
+    (
+        # One window at a time: a second dockerd would delete the first one's pid file.
+        flock 9
+        docker_ready && exit 0
+        # setsid: otherwise Ctrl+C also stops Docker, before pks has cleaned up.
+        setsid start-dockerd </dev/null >/dev/null 2>&1 8>&- 9>&- &
+        for i in $(seq 60); do
+            sleep 1
+            [ -z "$stopped" ] || exit 0
+            docker_ready && exit 0
+            [ "$i" -lt 5 ] || pgrep -x dockerd >/dev/null || exit 1
+        done
+        exit 1
+    ) 9>/run/agentics-dockerd.lock
+    local rc=$?
+    quit_if_stopped
+    [ $rc -eq 0 ] || fail 'Docker kunne ikke starte.' \
+        'Bruger du Docker Desktop eller Docker i et andet Linux-system på computeren, så luk det først.' \
+        'Genstart derefter computeren, og indsæt den samme kommando igen.' \
+        '' 'De sidste linjer fra Docker:' "$(tail -n 8 /var/log/dockerd.log 2>/dev/null)"
+}
+
+accept_terms() {
+    step 'Først en advarsel på engelsk'
+    say 'Agentics Runner bruger et program, der hedder pks. Det viser nu en advarsel på engelsk.' \
+        'Den siger, at pks bruger AI, at AI kan lave fejl, og at du selv skal gennemgå resultatet.' \
+        'Accepterer du, så skriv y (ikke j), og tryk Enter. Trykker du kun Enter, svarer du nej.' ''
+    # Without --no-logo: that option also hides the question.
+    pks --version 8>&-
+    quit_if_stopped
+    terms_accepted || fail 'Du accepterede ikke advarslen, så Agentics Runner kan ikke starte.' \
+        'Indsæt den samme kommando igen, hvis du fortryder.'
+}
+
+agentics_login() {
+    step 'Log ind på Agentics'
+    say 'Om lidt kommer der et link og en kode.' \
+        'Hold Ctrl nede, og klik på linket. Eller kopiér linket til din browser.' \
+        'Tjek, at koden i browseren er den samme som her i vinduet.' \
+        'Godkend i browseren, og gå tilbage til dette vindue.' ''
+    run_pks agentics init --no-browser
+    local rc=$?
+    quit_if_stopped
+    [ $rc -eq 0 ] || fail 'Du blev ikke logget ind på Agentics.' \
+        'Tjek din internetforbindelse, og indsæt den samme kommando igen.'
+    logged_in_now=1
+}
+
+claude_ready() { run_pks agentics runner claude-login --local --project "$project" --check </dev/null >/dev/null 2>&1; }
+
+claude_login() {
+    step 'Tjekker dit Claude-login'
+    claude_ready && { say 'Du er logget ind.'; return; }
+    quit_if_stopped
+    step 'Log ind på Claude'
+    say 'Samlebåndet bruger dit eget Claude-abonnement.' \
+        'Første gang hentes et program. Det kan tage nogle minutter. Så kommer der et link.' \
+        'Hold Ctrl nede, og klik på linket. Eller kopiér linket til din browser.' \
+        'Godkend i browseren, og kopiér den kode, du får.' \
+        'Gå tilbage til dette vindue, højreklik i vinduet for at sætte koden ind, og tryk Enter.' ''
+    # Exits 0 only when the login works.
+    run_pks agentics runner claude-login --local --project "$project"
+    local rc=$?
+    quit_if_stopped
+    [ $rc -eq 0 ] || fail 'Du blev ikke logget ind på Claude.' \
+        'Indsæt den samme kommando igen, når du vil prøve igen. Du skal bruge et Claude-abonnement og internet.'
+}
+
+# --no-prompt: without it the first start opens an English menu of capabilities.
+run_runner() { run_pks agentics runner run --project "$project" --no-prompt; }
+
+start() {
+    project=${1:-}
+    [[ $project =~ ^[A-Za-z0-9][A-Za-z0-9._-]*/[A-Za-z0-9][A-Za-z0-9._-]*$ ]] || fail \
+        'Projektet mangler eller er skrevet forkert.' 'Kopiér kommandoen fra dit projekt på agentics.dk, og indsæt den igen.'
+    step "Agentics Runner til $project"
+
+    exec 8>"/run/agentics-runner-$(tr 'A-Z/' 'a-z+' <<<"$project").lock"
+    flock -n 8 || fail 'Agentics Runner til dette projekt kører allerede i et andet vindue.' 'Brug det vindue, eller luk det først.'
+
+    logged_in_now=
+    start_docker
+    terms_accepted || accept_terms
+    registered || [ -s "$login" ] || agentics_login
+    claude_login
+    quit_if_stopped
+
+    step 'Agentics Runner starter'
+    say 'Opgaver i kø går i gang nu og bruger dit Claude-abonnement.' \
+        'Nogle samlebånd beder om et nyt Claude-login til hver opgave. Så kommer linket her i vinduet og på agentics.dk.' \
+        'Lad vinduet være åbent, og lad ikke computeren gå i dvale.' \
+        'Tryk Ctrl+C for at stoppe.' ''
+    run_runner
+    rc=$?
+    if [ $rc -eq 77 ] && [ -z "$stopped" ]; then
+        # agentics.dk no longer accepts the saved registration, for example because the runner was
+        # deleted there. Forget it here and register again.
+        step 'Agentics Runner skal oprettes igen på agentics.dk'
+        run_pks agentics runner unregister "$project" >/dev/null
+        [ -s "$login" ] || agentics_login
+        run_runner
+        rc=$?
+    fi
+    if [ $rc -ne 0 ] && [ -z "$stopped" ] && ! registered; then
+        # Refused by agentics.dk. A saved login may have expired, so ask for a new one, once.
+        if [ -z "$logged_in_now" ]; then
+            agentics_login
+            run_runner
+            rc=$?
+        fi
+        if [ $rc -ne 0 ] && [ -z "$stopped" ] && ! registered; then
+            rm -f "$login"
+            fail "Agentics Runner kunne ikke oprettes til $project." \
+                'Tjek, at projektet findes. Indsæt den samme kommando igen, og log ind med den konto, der ejer projektet.'
+        fi
+    fi
+    [ $rc -eq 0 ] || [ -n "$stopped" ] || fail 'Agentics Runner stoppede på grund af en fejl.' 'Læs linjerne ovenfor.'
+    # runner.ps1 says that the runner has stopped, and how to start it again.
+    say '' 'Var en opgave i gang, skal du starte den igen på agentics.dk.'
+}
+
+fjern() {
+    if ! jq -e '.registrations | length > 0' "$runners" >/dev/null 2>&1; then
+        say 'Agentics Runner var ikke forbundet til et projekt.'
+    elif timeout 60 pks --no-logo agentics runner unregister --all </dev/null >/dev/null 2>&1; then
+        say 'Agentics Runner er fjernet fra dit projekt på agentics.dk.'
+    else
+        say 'Agentics Runner kunne ikke fjernes fra dit projekt på agentics.dk. Den kan stadig stå på projektet, men den tager ingen opgaver.'
+    fi
+}
+
+case ${1:-} in
+    start) shift; start "$@" ;;
+    fjern) fjern ;;
+    *) fail 'Brug: agentics-runner start <ejer>/<projekt>  eller  agentics-runner fjern' ;;
+esac

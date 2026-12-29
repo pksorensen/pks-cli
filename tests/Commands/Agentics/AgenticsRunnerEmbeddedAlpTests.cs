@@ -405,6 +405,58 @@ public class AgenticsRunnerEmbeddedAlpTests
         });
 
         info.RequiresGitHub.Should().BeTrue();
+        info.Answered.Should().BeFalse();
+        info.Refused.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Repo_info_is_asked_again_while_the_server_is_down()
+    {
+        var calls = 0;
+        var command = MakeCommand(new StubHandler(_ => ++calls switch
+        {
+            1 => new HttpResponseMessage(HttpStatusCode.BadGateway),
+            2 => throw new HttpRequestException("connection refused"),
+            _ => new HttpResponseMessage(HttpStatusCode.OK) { Content = new StringContent("""{"requiresGitHub":false}""") },
+        }));
+
+        var info = await command.ProjectRepoInfoAsync(Registration(), _ => Task.CompletedTask);
+
+        calls.Should().Be(3);
+        info.Answered.Should().BeTrue();
+        info.RequiresGitHub.Should().BeFalse();
+    }
+
+    [Fact]
+    public async Task Repo_info_gives_up_after_half_a_minute()
+    {
+        var waited = TimeSpan.Zero;
+        var command = MakeCommand(new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.BadGateway)));
+
+        var info = await command.ProjectRepoInfoAsync(Registration(), wait => { waited += wait; return Task.CompletedTask; });
+
+        waited.Should().Be(TimeSpan.FromSeconds(30));
+        info.Answered.Should().BeFalse();
+        info.Refused.Should().BeFalse();
+    }
+
+    [Theory]
+    [InlineData(HttpStatusCode.Unauthorized, AgenticsRunnerRunCommand.RegistrationRefusedExitCode)]
+    [InlineData(HttpStatusCode.NotFound, 1)]
+    public async Task Without_a_usable_answer_a_no_prompt_runner_stops_and_never_asks_for_github(HttpStatusCode status, int exitCode)
+    {
+        var config = new Mock<IAgenticsRunnerConfigurationService>();
+        config.Setup(x => x.ListRegistrationsAsync()).ReturnsAsync([Registration()]);
+        var github = new Mock<IGitHubAuthenticationService>();
+        var command = MakeCommand(
+            new StubHandler(_ => new HttpResponseMessage(status)), config.Object, github.Object, dockerAvailable: true);
+
+        var exit = await command.ExecuteAsync(null!, new AgenticsRunnerRunCommand.Settings { Project = "acme/widgets", NoPrompt = true });
+
+        exit.Should().Be(exitCode);
+        github.Verify(x => x.InitiateDeviceCodeFlowAsync(It.IsAny<string[]>(), It.IsAny<CancellationToken>()), Times.Never);
+        // A locked sponsor's token works again later, so the registration is not this command's to delete.
+        config.Verify(x => x.SaveAsync(It.IsAny<AgenticsRunnerConfiguration>()), Times.Never);
     }
 
     // ── helpers ───────────────────────────────────────────────────────────────────────────────
@@ -415,11 +467,23 @@ public class AgenticsRunnerEmbeddedAlpTests
             Task.FromResult(respond(request));
     }
 
-    private static AgenticsRunnerRunCommand MakeCommand(HttpMessageHandler handler)
+    private static AgenticsRunnerRegistration Registration() => new()
+    {
+        Token = "rnt_abc",
+        Owner = "acme",
+        Project = "widgets",
+        Server = "http://172.17.0.1:8080",
+    };
+
+    private static AgenticsRunnerRunCommand MakeCommand(
+        HttpMessageHandler handler,
+        IAgenticsRunnerConfigurationService? config = null,
+        IGitHubAuthenticationService? github = null,
+        bool dockerAvailable = false)
     {
         var probe = new Mock<IRunnerExecutionCapabilityProbe>();
         probe.Setup(x => x.GetStatusAsync(It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new RunnerExecutionCapabilityStatus(false, "Docker is not available"));
+            .ReturnsAsync(new RunnerExecutionCapabilityStatus(dockerAvailable, dockerAvailable ? "" : "Docker is not available"));
         var httpClientFactory = new Mock<IHttpClientFactory>();
         httpClientFactory.Setup(x => x.CreateClient(It.IsAny<string>()))
             .Returns(() => new HttpClient(handler, disposeHandler: false));
@@ -430,10 +494,10 @@ public class AgenticsRunnerEmbeddedAlpTests
         console.Profile.Capabilities.Interactive = false;
 
         return new AgenticsRunnerRunCommand(
-            new Mock<IAgenticsRunnerConfigurationService>().Object,
+            config ?? new Mock<IAgenticsRunnerConfigurationService>().Object,
             new Mock<IDevcontainerSpawnerService>().Object,
             httpClientFactory.Object,
-            new Mock<IGitHubAuthenticationService>().Object,
+            github ?? new Mock<IGitHubAuthenticationService>().Object,
             foundryAuthService.Object,
             new AzureFoundryAuthConfig(),
             chatProviderFactory,

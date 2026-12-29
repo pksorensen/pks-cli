@@ -1,0 +1,9 @@
+#!/bin/sh
+# Runs dockerd in the foreground; agentics-runner puts it in the background.
+# The export matters: dockerd looks up docker-proxy in PATH and stops with "invalid
+# userland-proxy-path" when PATH is set in the shell but not exported.
+export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+docker info >/dev/null 2>&1 && exit 0
+# WSL stops the distro without warning, so pid files from the last run may still be here.
+rm -f /var/run/docker.pid /var/run/docker/containerd/containerd.pid
+exec dockerd >/var/log/dockerd.log 2>&1

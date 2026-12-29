@@ -196,4 +196,64 @@ public class AgenticsRunnerClaudeLoginCommandTests
         result.Should().NotBe(0);
         launcher.Verify(l => l.RunAsync(It.IsAny<string>(), It.IsAny<IReadOnlyList<string>>(), It.IsAny<CancellationToken>()), Times.Never);
     }
+
+    private static async Task<(int Result, List<string> DockerCalls, Mock<IInteractiveProcessLauncher> Launcher)> CheckAsync(
+        int volumeExitCode, int loginExitCode, bool local = true)
+    {
+        var calls = new List<string>();
+        var processRunner = new Mock<IProcessRunner>();
+        processRunner.Setup(p => p.RunAsync("docker", It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string _, string arguments, string? _, CancellationToken _) =>
+            {
+                calls.Add(arguments);
+                return new ProcessResult(arguments.StartsWith("volume inspect ") ? volumeExitCode : loginExitCode, "", "");
+            });
+        var launcher = new Mock<IInteractiveProcessLauncher>();
+        var command = new AgenticsRunnerClaudeLoginCommand(Mock.Of<ISshTargetConfigurationService>(),
+            Mock.Of<IAgenticsRunnerConfigurationService>(), Mock.Of<ISshKeyStore>(), launcher.Object, new TestConsole(), processRunner.Object);
+
+        var ctx = new CommandContext(Mock.Of<IRemainingArguments>(), "claude-login", null);
+        var result = await command.ExecuteAsync(ctx,
+            new AgenticsRunnerClaudeLoginSettings { Local = local, Project = "acme/widgets", Check = true });
+        return (result, calls, launcher);
+    }
+
+    [Theory]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    [InlineData(0, 0)]
+    [InlineData(1, 1)]
+    [InlineData(125, 1)]
+    public async Task Check_AnswersWithTheExitCode_AndNeverPrompts(int loginExitCode, int expected)
+    {
+        var (result, calls, launcher) = await CheckAsync(volumeExitCode: 0, loginExitCode);
+
+        result.Should().Be(expected);
+        calls.Should().HaveCount(2);
+        calls[1].Should().Contain($"pks-claude-acme-widgets:{ClaudeCredentialVolumes.MountTarget}:ro").And.NotContain("-it");
+        launcher.VerifyNoOtherCalls();
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public async Task Check_MissingVolume_IsNotCreated()
+    {
+        // `docker run -v name:…` creates the volume, so nothing may be run against one that is missing.
+        var (result, calls, _) = await CheckAsync(volumeExitCode: 1, loginExitCode: 0);
+
+        result.Should().Be(1);
+        calls.Should().Equal("volume inspect pks-claude-acme-widgets");
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public async Task Check_WithoutLocal_IsRefused()
+    {
+        var (result, calls, _) = await CheckAsync(0, 0, local: false);
+
+        result.Should().Be(1);
+        calls.Should().BeEmpty();
+    }
 }

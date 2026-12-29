@@ -1,0 +1,5 @@
+#!/bin/sh
+# pks only asks the host for `devcontainer --version`; `devcontainer up` runs in its bootstrap container.
+[ "$1" = "--version" ] && { echo 0.80.3; exit 0; }
+echo "devcontainer: not installed in this distro; pks runs it in its bootstrap container" >&2
+exit 1

@@ -262,6 +262,10 @@ public class AgenticsRunnerClaudeLoginSettings : AgenticsRunnerSshTargetSettings
     [CommandOption("--volume <NAME>")]
     [Description("Seed this exact volume name, skipping owner/project resolution")]
     public string? Volume { get; set; }
+
+    [CommandOption("--check")]
+    [Description("With --local: ask nothing, exit 0 if the volume holds a usable login and 1 if not")]
+    public bool Check { get; set; }
 }
 
 [Description("Interactively log in to Claude Code, populating a pks-claude-* credentials volume")]
@@ -272,25 +276,34 @@ public class AgenticsRunnerClaudeLoginCommand : AsyncCommand<AgenticsRunnerClaud
     private readonly ISshKeyStore _keyStore;
     private readonly IInteractiveProcessLauncher _launcher;
     private readonly IAnsiConsole _console;
+    private readonly IProcessRunner _processRunner;
 
     public AgenticsRunnerClaudeLoginCommand(
         ISshTargetConfigurationService sshTargets,
         IAgenticsRunnerConfigurationService runnerConfig,
         ISshKeyStore keyStore,
         IInteractiveProcessLauncher launcher,
-        IAnsiConsole console)
+        IAnsiConsole console,
+        IProcessRunner? processRunner = null)
     {
         _sshTargets = sshTargets;
         _runnerConfig = runnerConfig;
         _keyStore = keyStore;
         _launcher = launcher;
         _console = console;
+        _processRunner = processRunner ?? new ProcessRunner();
     }
 
     public override async Task<int> ExecuteAsync(CommandContext context, AgenticsRunnerClaudeLoginSettings settings)
     {
         if (settings.Local)
             return await ExecuteLocalAsync(settings);
+
+        if (settings.Check)
+        {
+            _console.MarkupLine("[red]--check works with --local only.[/]");
+            return 1;
+        }
 
         var resolved = await SshHandoffCommandHelpers.ResolveAsync(_console, _sshTargets, _runnerConfig, settings);
         if (resolved == null) return 1;
@@ -322,14 +335,14 @@ public class AgenticsRunnerClaudeLoginCommand : AsyncCommand<AgenticsRunnerClaud
             var (fileName, args) = ClaudeLoginCommandBuilder.Build(target, volumeName, keyPath);
 
             _console.MarkupLine($"[dim]Opening an interactive Claude Code login on {Markup.Escape(target.Username)}@{Markup.Escape(target.Host)}...[/]");
-            _console.MarkupLine($"[dim]This populates the '{Markup.Escape(volumeName)}' credentials volume via a one-off container -- log in, then exit (Ctrl+D) to finish.[/]");
+            _console.MarkupLine($"[dim]This populates the '{Markup.Escape(volumeName)}' credentials volume via a one-off container -- open the link, approve, and paste the code back here.[/]");
 
             var exitCode = await _launcher.RunAsync(fileName, args);
 
             if (exitCode == 0)
-                _console.MarkupLine("[green]Claude login session ended. The credentials volume is populated for future spawns on this target.[/]");
+                _console.MarkupLine("[green]Logged in to Claude. Future jobs on this target use this login.[/]");
             else
-                _console.MarkupLine($"[yellow]Session exited with code {exitCode}.[/]");
+                _console.MarkupLine($"[red]Not logged in to Claude (exit code {exitCode}).[/]");
 
             return exitCode;
         }
@@ -355,19 +368,36 @@ public class AgenticsRunnerClaudeLoginCommand : AsyncCommand<AgenticsRunnerClaud
             volumeName = ClaudeCredentialVolumes.ResolveVolumeName(owner, project, settings.TaskId, settings.Scope ?? "project");
         }
 
+        if (settings.Check)
+            return await CheckLocalAsync(volumeName);
+
         var (fileName, args) = ClaudeLoginCommandBuilder.BuildLocal(volumeName);
 
         _console.MarkupLine($"[dim]Opening an interactive Claude Code login against the local Docker daemon...[/]");
-        _console.MarkupLine($"[dim]This populates the '{Markup.Escape(volumeName)}' credentials volume via a one-off container -- log in, then exit (Ctrl+D) to finish.[/]");
+        _console.MarkupLine($"[dim]This populates the '{Markup.Escape(volumeName)}' credentials volume via a one-off container -- open the link, approve, and paste the code back here.[/]");
 
         var exitCode = await _launcher.RunAsync(fileName, args);
 
         if (exitCode == 0)
-            _console.MarkupLine($"[green]Claude login session ended. '{Markup.Escape(volumeName)}' is seeded for future jobs.[/]");
+            _console.MarkupLine("[green]Logged in to Claude. Future jobs use this login.[/]");
         else
-            _console.MarkupLine($"[yellow]Session exited with code {exitCode}.[/]");
+            _console.MarkupLine($"[red]Not logged in to Claude (exit code {exitCode}).[/]");
 
         return exitCode;
+    }
+
+    /// <summary>
+    /// The volume is inspected first because <c>docker run -v</c> creates one that is missing.
+    /// </summary>
+    private async Task<int> CheckLocalAsync(string volumeName)
+    {
+        var volume = await _processRunner.RunAsync("docker", $"volume inspect {volumeName}");
+        var loggedIn = volume.ExitCode == 0
+            && (await _processRunner.RunAsync("docker",
+                string.Join(' ', ClaudeLoginCommandBuilder.BuildLocalCheck(volumeName)))).ExitCode == 0;
+
+        _console.MarkupLine(loggedIn ? "[green]Logged in to Claude.[/]" : "[yellow]Not logged in to Claude.[/]");
+        return loggedIn ? 0 : 1;
     }
 
     /// <summary>

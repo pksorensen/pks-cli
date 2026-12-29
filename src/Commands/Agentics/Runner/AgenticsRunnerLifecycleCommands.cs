@@ -1,4 +1,6 @@
 using System.ComponentModel;
+using System.Net;
+using System.Net.Http.Headers;
 using PKS.Infrastructure.Services;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
@@ -529,46 +531,65 @@ public class AgenticsRunnerStopLocalCommand : AsyncCommand<AgenticsRunnerSelecto
 /// project would be to edit the config file by hand or name every other project on the command
 /// line.
 ///
-/// Local only. The runner record on the platform is left alone deliberately: this machine
-/// forgetting its token is not the same as the project being told the runner is gone, and the
-/// platform page is where that is managed.
+/// By name it is local only. The runner record on the platform is left alone deliberately: this
+/// machine forgetting its token is not the same as the project being told the runner is gone, and
+/// the platform page is where that is managed.
+///
+/// <c>--all</c> is for a machine that is going away. It also deletes each runner on the platform,
+/// with the runner's own token, because nobody can do that from here once the token is gone.
 /// </summary>
-[Description("Stop serving a project from this machine (removes its saved registration)")]
+[Description("Stop serving a project from this machine (--all also removes this machine's runners from the server)")]
 public class AgenticsRunnerUnregisterCommand : AsyncCommand<AgenticsRunnerUnregisterCommand.Settings>
 {
     private readonly IAgenticsRunnerConfigurationService _configService;
     private readonly ILocalRunnerStore _store;
     private readonly ILocalRunnerSupervisor _supervisor;
     private readonly IAnsiConsole _console;
+    private readonly IHttpClientFactory _httpClientFactory;
 
     public AgenticsRunnerUnregisterCommand(
         IAgenticsRunnerConfigurationService configService,
         ILocalRunnerStore store,
         ILocalRunnerSupervisor supervisor,
-        IAnsiConsole console)
+        IAnsiConsole console,
+        IHttpClientFactory httpClientFactory)
     {
         _configService = configService;
         _store = store;
         _supervisor = supervisor;
         _console = console;
+        _httpClientFactory = httpClientFactory;
     }
 
     public class Settings : AgenticsRunnerSettings
     {
-        [CommandArgument(0, "<OWNER_PROJECT>")]
+        [CommandArgument(0, "[OWNER_PROJECT]")]
         [Description("Owner/project to stop serving; name several to remove them all")]
         public string[] OwnerProjects { get; set; } = [];
 
         [CommandOption("--keep-running")]
         [Description("Leave an already-running runner for the project alone (it keeps its own copy of the token until it exits)")]
         public bool KeepRunning { get; set; }
+
+        [CommandOption("--all")]
+        [Description("Every project on this machine, and remove its runners from the server too. Asks nothing; exits 1 if one could not be removed")]
+        public bool All { get; set; }
     }
 
     public override async Task<int> ExecuteAsync(CommandContext context, Settings settings)
     {
+        if (settings.All)
+        {
+            if (settings.OwnerProjects.Length == 0 && !settings.KeepRunning)
+                return await UnregisterAllAsync();
+
+            _console.MarkupLine("[red]--all takes no project names and no --keep-running[/]");
+            return 1;
+        }
+
         if (settings.OwnerProjects.Length == 0)
         {
-            _console.MarkupLine("[red]Name at least one project: pks agentics runner unregister owner/project[/]");
+            _console.MarkupLine("[red]Name at least one project: pks agentics runner unregister owner/project (or --all)[/]");
             return 1;
         }
 
@@ -650,5 +671,73 @@ public class AgenticsRunnerUnregisterCommand : AsyncCommand<AgenticsRunnerUnregi
         }
 
         return missing.Count > 0 && removed.Count == 0 ? 1 : 0;
+    }
+
+    /// <summary>
+    /// A registration the server did not confirm stays on disk: its token is the only thing a second
+    /// attempt can use.
+    /// </summary>
+    private async Task<int> UnregisterAllAsync()
+    {
+        var configuration = await _configService.LoadAsync();
+        var failed = false;
+
+        foreach (var registration in configuration.Registrations.ToList())
+        {
+            var name = $"{registration.Owner}/{registration.Project}".EscapeMarkup();
+
+            // The runner on that target uses this same registration, and it is not on this machine.
+            if (registration.Profile?.SshTargetLabel is { } target)
+            {
+                _console.MarkupLine($"[yellow]{name}: skipped, it runs on {target.EscapeMarkup()}[/]");
+                continue;
+            }
+
+            var record = await _store.FindAsync(registration.Owner, registration.Project);
+            if (record != null)
+            {
+                if (await _supervisor.IsAliveAsync(record))
+                    await _supervisor.StopAsync(record);
+                await _store.RemoveAsync(registration.Owner, registration.Project);
+            }
+
+            if (await DeleteOnServerAsync(registration) is { } error)
+            {
+                _console.MarkupLine($"[red]{name}: not removed from {registration.Server.EscapeMarkup()} ({error.EscapeMarkup()})[/]");
+                failed = true;
+                continue;
+            }
+
+            configuration.Registrations.Remove(registration);
+            await _configService.SaveAsync(configuration);
+            _console.MarkupLine($"[green]{name}: removed from {registration.Server.EscapeMarkup()}[/]");
+        }
+
+        return failed ? 1 : 0;
+    }
+
+    /// <summary>Null when the runner is gone from the server, otherwise why it may not be.</summary>
+    private async Task<string?> DeleteOnServerAsync(AgenticsRunnerRegistration registration)
+    {
+        var url = $"{registration.ApiBase.TrimEnd('/')}/api/owners/{Uri.EscapeDataString(registration.Owner)}" +
+                  $"/projects/{Uri.EscapeDataString(registration.Project)}/runners/{Uri.EscapeDataString(registration.Id)}";
+        try
+        {
+            using var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
+            using var request = new HttpRequestMessage(HttpMethod.Delete, url);
+            request.Headers.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
+            using var response = await client.SendAsync(request);
+
+            // 404: already deleted, or the project is. 401: the server no longer knows this token.
+            return response.IsSuccessStatusCode
+                || response.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Unauthorized
+                ? null
+                : $"HTTP {(int)response.StatusCode}";
+        }
+        catch (Exception ex) when (ex is HttpRequestException or TaskCanceledException)
+        {
+            return ex.Message;
+        }
     }
 }

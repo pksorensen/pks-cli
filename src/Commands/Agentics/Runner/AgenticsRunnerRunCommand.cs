@@ -581,6 +581,15 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             // and git_push would then quietly run as the operator: the exact silent fallback the
             // rest of this block exists to prevent.
             var repoInfo = await ProjectRepoInfoAsync(registration);
+            if (repoInfo.Refused)
+            {
+                // The registration stays. The server also refuses a sponsor's runner while its app
+                // is locked, and that same token works again afterwards.
+                DisplayError(
+                    $"{registration.Server} does not accept this runner's saved token for {registration.Owner}/{registration.Project}. " +
+                    $"To register again: 'pks agentics runner unregister {registration.Owner}/{registration.Project}', then start the runner.");
+                return RegistrationRefusedExitCode;
+            }
             var requiresGitHub = repoInfo.RequiresGitHub;
             var projectGitUrl = repoInfo.GitUrl;
             if (!settings.InProcess && spawnModeAvailable && !requiresGitHub && settings.Verbose)
@@ -644,13 +653,21 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
                 if (!isAuthenticated)
                 {
-                    _console.MarkupLine("[yellow]No valid GitHub token found. Attempting refresh...[/]");
+                    if (repoInfo.Answered)
+                        _console.MarkupLine("[yellow]No valid GitHub token found. Attempting refresh...[/]");
                     var refreshed = await _githubAuth.RefreshTokenAsync();
                     if (refreshed != null)
                     {
                         _console.MarkupLine("[green]Token refreshed.[/]");
                         isAuthenticated = true;
                     }
+                }
+
+                if (!isAuthenticated && !repoInfo.Answered && settings.NoPrompt)
+                {
+                    // Nobody said this project uses GitHub, and nobody is there to sign in.
+                    DisplayError($"{registration.Server} did not answer for {registration.Owner}/{registration.Project}. Try again in a few minutes.");
+                    return 1;
                 }
 
                 if (!isAuthenticated)
@@ -1568,16 +1585,19 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     }
 
     /// <summary>
-    /// Asks the server whether the project this runner is registered for needs GitHub
-    /// access. Falls back to <c>true</c> on any error so we keep the historical behavior
-    /// of prompting (better to ask once than fail a job mid-clone).
+    /// Exit code of <c>runner run</c> when the server refuses the saved registration. The launcher in
+    /// <c>wsl/agentics-runner</c> registers again on it.
     /// </summary>
+    internal const int RegistrationRefusedExitCode = 77;
+
     /// <summary>
     /// What the platform knows about the project's repository. <c>GitUrl</c> is what makes the
     /// GitHub App installation check possible at startup: the job's own repository is not known
     /// until one is claimed, but the project's is known as soon as the runner registers.
+    /// <c>Answered</c> is false when the rest is a guess, <c>Refused</c> when the token was rejected.
     /// </summary>
-    internal sealed record ProjectRepoInfo(bool RequiresGitHub, string? GitUrl, GitHubAppPointer? GitHubApp);
+    internal sealed record ProjectRepoInfo(
+        bool RequiresGitHub, string? GitUrl, GitHubAppPointer? GitHubApp, bool Answered = true, bool Refused = false);
 
     /// <summary>
     /// Whether startup must make sure the operator's own GitHub token exists (refresh, then
@@ -1589,20 +1609,45 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     internal static bool NeedsOperatorGitHubLogin(bool inProcess, bool spawnModeAvailable, bool requiresGitHub, bool actsAsGitHubApp) =>
         !actsAsGitHubApp && !inProcess && spawnModeAvailable && requiresGitHub;
 
-    internal async Task<ProjectRepoInfo> ProjectRepoInfoAsync(AgenticsRunnerRegistration registration)
+    /// <summary>
+    /// Asks the server whether the project this runner is registered for needs GitHub access.
+    /// A server that is down is asked again for about half a minute, which covers a deploy.
+    /// </summary>
+    internal async Task<ProjectRepoInfo> ProjectRepoInfoAsync(
+        AgenticsRunnerRegistration registration, Func<TimeSpan, Task>? delay = null)
+    {
+        for (var wait = 2; ; wait *= 2)
+        {
+            if (await AskForRepoInfoAsync(registration) is { } info)
+                return info;
+
+            // Still no answer: assume GitHub is required. That is the safe direction. It costs an
+            // unnecessary auth preflight, where the opposite would skip a necessary one and fail
+            // later at the clone.
+            if (wait > 16)
+                return new ProjectRepoInfo(true, null, null, Answered: false);
+
+            DisplayInfo($"No answer from {registration.Server}. Trying again in {wait} seconds...");
+            await (delay ?? Task.Delay)(TimeSpan.FromSeconds(wait));
+        }
+    }
+
+    /// <summary>One attempt. Null when it is worth asking again.</summary>
+    private async Task<ProjectRepoInfo?> AskForRepoInfoAsync(AgenticsRunnerRegistration registration)
     {
         try
         {
             using var client = _httpClientFactory.CreateClient();
+            client.Timeout = TimeSpan.FromSeconds(15);
             client.DefaultRequestHeaders.Authorization =
                 new AuthenticationHeaderValue("Bearer", registration.Token);
             var url = $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}/repo-info";
             using var response = await client.GetAsync(url);
-            // Unreachable or unparseable answers assume GitHub is required. That is the safe
-            // direction: it costs an unnecessary auth preflight, where the opposite would skip a
-            // necessary one and fail later at the clone.
+            if ((int)response.StatusCode >= 500)
+                return null;
             if (!response.IsSuccessStatusCode)
-                return new ProjectRepoInfo(true, null, null);
+                return new ProjectRepoInfo(true, null, null, Answered: false,
+                    Refused: response.StatusCode == System.Net.HttpStatusCode.Unauthorized);
             var json = await response.Content.ReadAsStringAsync();
             using var doc = JsonDocument.Parse(json);
             var requires = doc.RootElement.TryGetProperty("requiresGitHub", out var v) && v.GetBoolean();
@@ -1611,7 +1656,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         }
         catch
         {
-            return new ProjectRepoInfo(true, null, null);
+            return null;
         }
     }
 
@@ -2217,7 +2262,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     lastStage = stage;
                     _ = PostJobProgressAsync(client, baseUrl, runId, job.Id, stage, msg, ct);
                 }
-            });
+            }, ct);
 
             // Stop tailing — the spawn is done so the build log won't grow further.
             tailCts.Cancel();
@@ -2228,13 +2273,14 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 var errorMsg = string.Join("; ", new[] { spawnResult.Message }
                     .Concat(spawnResult.Errors)
                     .Where(s => !string.IsNullOrEmpty(s)));
-                _console.MarkupLine($"[red]Devcontainer spawn failed:[/] {spawnResult.Message.EscapeMarkup()}");
+                if (!ct.IsCancellationRequested)
+                    _console.MarkupLine($"[red]Devcontainer spawn failed:[/] {spawnResult.Message.EscapeMarkup()}");
 
                 // Second hint line for the mid-job-Docker-death case (docs/remote-runner-targets-plan.md
                 // Phase 1): re-probe rather than assume -- most spawn failures are build/config errors
                 // unrelated to Docker itself, so only say "Docker died" when the probe agrees right now.
-                var postFailureStatus = await _capabilityProbe.GetStatusAsync(ct);
-                if (!postFailureStatus.DockerAvailable)
+                if (!ct.IsCancellationRequested
+                    && await _capabilityProbe.GetStatusAsync(ct) is { DockerAvailable: false } postFailureStatus)
                 {
                     _console.MarkupLine($"[yellow]Hint:[/] [dim]Docker is no longer reachable ({postFailureStatus.Reason.EscapeMarkup()}) — this looks like Docker went away mid-job rather than a build/config error. Future jobs will be left queued for a capable runner instead of claimed and failed.[/]");
                 }
@@ -2247,6 +2293,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     $"pks.agentics.runner-instance={_runnerInstanceId}");
                 if (halfBuilt != null && await RemoveContainerByIdAsync(halfBuilt))
                     _console.MarkupLine($"[grey]Removed half-built container {halfBuilt[..Math.Min(12, halfBuilt.Length)]} so the next job builds afresh.[/]");
+
+                // Stopped by the user, not failed: the next start reports the job as cancelled.
+                ct.ThrowIfCancellationRequested();
 
                 ctx.FailureMessage = errorMsg;
                 return true;
@@ -3177,9 +3226,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         //
         // Deliberately a warning and not a hard fail: vibecast reacts to that same line by typing
         // /login, which walks into the OAuth gate it already surfaces as a dashboard question and
-        // as a sign-in URL in this console. Failing here would remove the only way to seed a
-        // volume for a locally-running runner (`pks agentics runner claude-login` needs an SSH
-        // target). If nobody signs in, the idle-wedge check further down fails the job — so an
+        // as a sign-in URL in this console, for whoever did not run `claude-login` first.
+        // If nobody signs in, the idle-wedge check further down fails the job — so an
         // unattended run still reports failure, it just gets a chance to be rescued first.
         // Skipped when the job carries its own provider credentials (a real ANTHROPIC_API_KEY, or
         // the pks-agent-gateway LLM sim): those suppress the OAuth path entirely.

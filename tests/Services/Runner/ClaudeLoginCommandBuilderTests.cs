@@ -164,4 +164,52 @@ public class ClaudeLoginCommandBuilderTests
         for (var i = 0; i < args.Count - 1; i++)
             args[i].Should().NotContain("\"");
     }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void LoginScript_SignsInWithLinkAndCode_SeedsOnboarding_ThenVerifies()
+    {
+        var script = ClaudeLoginCommandBuilder.BuildLocal("pks-claude-acme-widgets").Arguments[^1];
+
+        var login = script.IndexOf("claude auth login --claudeai", StringComparison.Ordinal);
+        var seed = script.IndexOf("node -e", StringComparison.Ordinal);
+        var verify = script.IndexOf("claude auth status", StringComparison.Ordinal);
+        login.Should().BePositive();
+        seed.Should().BeGreaterThan(login);
+        verify.Should().BeGreaterThan(seed);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void Build_RemoteCommand_ReachesDockerAsTheSameArgv()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        // What sshd does: hand the command to a shell. `docker` is replaced by a function that prints
+        // each argument it got, so this is the quoting as a shell reads it, not as we think it does.
+        var (_, args) = ClaudeLoginCommandBuilder.Build(MakeTarget(), "pks-claude-acme-widgets", keyPath: null);
+        var start = new System.Diagnostics.ProcessStartInfo("/bin/sh") { RedirectStandardOutput = true };
+        start.ArgumentList.Add("-c");
+        start.ArgumentList.Add("docker() { printf '%s\\n' \"$@\"; }; " + args[^1]);
+        using var shell = System.Diagnostics.Process.Start(start)!;
+        var received = shell.StandardOutput.ReadToEnd().TrimEnd('\n').Split('\n');
+        shell.WaitForExit();
+
+        received.Should().Equal(ClaudeLoginCommandBuilder.BuildDockerArgs("pks-claude-acme-widgets"));
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Fast")]
+    public void BuildLocalCheck_CannotChangeTheVolume_OrAskAnything()
+    {
+        var args = ClaudeLoginCommandBuilder.BuildLocalCheck("pks-claude-acme-widgets");
+
+        args.Should().Contain($"pks-claude-acme-widgets:{ClaudeCredentialVolumes.MountTarget}:ro");
+        args.Should().NotContain("-it");
+        // Joined with spaces by the caller, so no element may need quoting.
+        args.Should().OnlyContain(a => !a.Contains(' ') && !a.Contains('"') && !a.Contains('\''));
+    }
 }
