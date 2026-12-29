@@ -198,7 +198,10 @@ public static class ClaudeTranscript
                 foreach (var content in ContentStrings(msg))
                 {
                     var h = content.IndexOf(PeerHeader, StringComparison.Ordinal);
-                    if (h >= 0 && content.IndexOf("\n" + prefix, h, StringComparison.Ordinal) > h) return TranscriptEvidence.Accepted;
+                    if (h < 0) continue;
+                    var nl = content.IndexOf('\n', h);
+                    // The id line must be the line right after the header, not anywhere in the body.
+                    if (nl > h && string.CompareOrdinal(content, nl + 1, prefix, 0, prefix.Length) == 0) return TranscriptEvidence.Accepted;
                 }
 
                 return TranscriptEvidence.None;

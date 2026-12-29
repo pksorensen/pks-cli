@@ -60,6 +60,7 @@ public sealed class InboxListener(
         using var linked = CancellationTokenSource.CreateLinkedTokenSource(ct, _stop.Token);
         var token = linked.Token;
         var backoff = TimeSpan.FromSeconds(1);
+        var pollWait = _o.PollWait;
         string? lastAgents = null;
         var lastRegister = DateTimeOffset.MinValue;
         var recovered = false;
@@ -74,7 +75,8 @@ public sealed class InboxListener(
                     var key = string.Join(",", agents.Select(a => a.Session));
                     if (key != lastAgents || DateTimeOffset.UtcNow - lastRegister >= InboxJson.ReRegisterEvery)
                     {
-                        await api.RegisterAsync(new InboxRegistration { Listener = Id, Agents = agents }, token);
+                        var serverWait = await api.RegisterAsync(new InboxRegistration { Listener = Id, Agents = agents }, token);
+                        if (serverWait > 0) pollWait = Math.Min(_o.PollWait, serverWait);
                         if (key != lastAgents) Log($"registered {agents.Count} reachable session(s)");
                         lastAgents = key;
                         lastRegister = DateTimeOffset.UtcNow;
@@ -82,7 +84,7 @@ public sealed class InboxListener(
 
                     if (!recovered) { Recover(token); recovered = true; }
 
-                    var m = await api.PullAsync(Id, _o.PollWait, token);
+                    var m = await api.PullAsync(Id, pollWait, token);
                     backoff = TimeSpan.FromSeconds(1);
                     if (m is not null) await HandleAsync(m, token);
                 }

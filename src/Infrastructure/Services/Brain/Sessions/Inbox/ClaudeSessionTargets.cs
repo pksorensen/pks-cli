@@ -49,7 +49,8 @@ public sealed class ClaudeSessionTargets(string home, IUnixFs? fs = null, string
         if (!linuxLike) return TargetVerdict.Fail(InboxReason.TargetInvalid, "process checks need Linux /proc");
 
         if (!Directory.Exists(procDir)) return TargetVerdict.Fail(InboxReason.SessionGone, "pid not running");
-        if (e.ProcStart.Length > 0)
+        // Fail closed: without a recorded procStart a reused pid could not be told apart.
+        if (e.ProcStart.Length == 0) return TargetVerdict.Fail(InboxReason.TargetInvalid, "no procStart recorded");
         {
             string stat;
             try { stat = File.ReadAllText(Path.Combine(procDir, "stat")); }
