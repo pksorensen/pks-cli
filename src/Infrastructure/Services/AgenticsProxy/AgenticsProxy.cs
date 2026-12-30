@@ -47,7 +47,12 @@ public sealed class AgenticsProxy : IAsyncDisposable
     /// <summary>Full path to the Unix socket file (null if no socket was created).</summary>
     public string? SocketPath { get; }
 
-    private sealed record CapabilityToken(string Host, string JobId, DateTimeOffset IssuedAt, HostPolicy? Policy = null);
+    private sealed record CapabilityToken(
+        string Host, string JobId, DateTimeOffset IssuedAt, HostPolicy? Policy = null, string? Method = null, int? MaxRequests = null)
+    {
+        private int _requests;
+        public bool TryUse() => MaxRequests is not { } max || Interlocked.Increment(ref _requests) <= max;
+    }
 
     private static readonly HashSet<string> SkipHeaders = new(StringComparer.OrdinalIgnoreCase)
     {
@@ -186,8 +191,9 @@ public sealed class AgenticsProxy : IAsyncDisposable
     }
 
     /// <summary>A token for a tool that can hold a key but not ask for one. It reaches only
-    /// <paramref name="paths"/> on <paramref name="host"/>, and dies with this proxy.</summary>
-    public string IssueToken(string host, IReadOnlyList<string> paths)
+    /// <paramref name="paths"/> on <paramref name="host"/>, and dies with this proxy. <paramref name="method"/>
+    /// and <paramref name="maxRequests"/> narrow it further; left out, they do not limit it.</summary>
+    public string IssueToken(string host, IReadOnlyList<string> paths, string? method = null, int? maxRequests = null)
     {
         if (paths.Count == 0) throw new ArgumentException("name at least one path", nameof(paths));
         var policy = _options.AllowedHosts[host];
@@ -197,7 +203,7 @@ public sealed class AgenticsProxy : IAsyncDisposable
             DeniedPaths = policy.DeniedPaths,
             AllowedPaths = [.. paths],
             TokenScope = policy.TokenScope,
-        });
+        }, method, maxRequests);
         return token;
     }
 
@@ -268,6 +274,22 @@ public sealed class AgenticsProxy : IAsyncDisposable
         {
             ctx.Response.StatusCode = 403;
             await ctx.Response.WriteAsync($"Forbidden: path '{path}' is not permitted for this host");
+            return;
+        }
+
+        if (tokenInfo.Method is { } method && !HttpMethods.Equals(method, ctx.Request.Method))
+        {
+            ctx.Response.StatusCode = 405;
+            ctx.Response.Headers.Allow = method;
+            await ctx.Response.WriteAsync($"Method not allowed: this token is for {method} only");
+            return;
+        }
+
+        if (!tokenInfo.TryUse())
+        {
+            // Not 429: that says "try again later", and this token never opens again.
+            ctx.Response.StatusCode = 403;
+            await ctx.Response.WriteAsync($"Forbidden: this token has used its {tokenInfo.MaxRequests} requests");
             return;
         }
 

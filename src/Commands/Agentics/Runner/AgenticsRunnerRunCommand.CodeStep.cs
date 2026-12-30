@@ -1,6 +1,7 @@
 using System.Net.Http.Headers;
 using System.Text;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using PKS.Infrastructure.Services.AgenticsProxy;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
@@ -16,7 +17,7 @@ namespace PKS.Commands.Agentics.Runner;
 /// code as the job's conclusion.
 ///
 /// Wire contract: <c>agentDefinition.jobType == "code_step"</c>,
-/// <c>agentDefinition.codeStepPayload = { command, timeoutMs? }</c>, <c>needs: ["code-step:v1"]</c>.
+/// <c>agentDefinition.codeStepPayload = { command, timeoutMs?, models? }</c>, <c>needs: ["code-step:v1"]</c>.
 /// Completion is a single PATCH <c>{status:"completed", conclusion:"success"|"failure", logs}</c>.
 /// </summary>
 public partial class AgenticsRunnerRunCommand
@@ -26,6 +27,70 @@ public partial class AgenticsRunnerRunCommand
 
     /// <summary>Default wall-clock budget for one code step.</summary>
     internal const int CodeStepDefaultTimeoutMs = 10 * 60 * 1000;
+
+    internal const string MaxCodeStepsVariable = "PKS_CODE_STEPS_MAX";
+
+    internal const int DefaultMaxCodeSteps = 1;
+
+    /// <summary>How many code steps run side by side. Each has a container of its own, so the number is capped.</summary>
+    internal static int MaxCodeSteps(string? value) =>
+        int.TryParse(value, out var max) && max > 0 ? Math.Min(max, 8) : DefaultMaxCodeSteps;
+
+    internal const string CodeStepModelsVariable = "PKS_CODE_STEP_MODELS";
+
+    /// <summary>Model calls one code step can make. The largest step in use makes about 25, before retries.</summary>
+    internal const int MaxCodeStepModelCalls = 200;
+
+    /// <summary>The projects whose code steps may call models on this runner's Foundry login: <c>owner/project</c>,
+    /// separated by commas, or <c>*</c>. The line asks with <c>models: true</c>, but its editors do not pay for the
+    /// calls, so the runner's owner has the last word. None by default.</summary>
+    internal string? CodeStepModelProjects { get; init; } = Environment.GetEnvironmentVariable(CodeStepModelsVariable);
+
+    internal static bool MayUseModels(string? projects, string owner, string project) =>
+        (projects ?? "").Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Any(p => p == "*" || string.Equals(p, $"{owner}/{project}", StringComparison.OrdinalIgnoreCase));
+
+    /// <summary>The code steps running now. A job without a task uses the project's one container, and counts
+    /// here as the task <c>""</c>.</summary>
+    internal ThreadTurnSlots CodeSteps { get; init; } = new(MaxCodeSteps(Environment.GetEnvironmentVariable(MaxCodeStepsVariable)));
+
+    private static string TaskKey(RunnerJob job) => job.AgentDef?.TaskId ?? "";
+
+    /// <summary>Whether this process still works on the job, outside the loop that takes one at a time.</summary>
+    internal bool IsRunningBesideTheLoop(string jobId) =>
+        CodeSteps.IsRunning(jobId) || (_threadTurns?.IsRunning(jobId) ?? false);
+
+    /// <summary>
+    /// Runs a code step that already holds its slot. The slot is given back last, after the job's proxies are
+    /// gone: closing them deletes the socket in the task's folder, which the task's next job would lose.
+    /// </summary>
+    private async Task RunCodeStepAsync(
+        AgenticsRunnerRegistration registration, RunnerJob job, GitCredentialServer credentialServer, CancellationToken ct)
+    {
+        try
+        {
+            _console.MarkupLine($"[green]Job received:[/] {job.Id.EscapeMarkup()} (code step)");
+            System.Diagnostics.ActivityContext parent = default;
+            if (!string.IsNullOrEmpty(job.AgentDef?.Traceparent))
+                System.Diagnostics.ActivityContext.TryParse(job.AgentDef.Traceparent, null, isRemote: true, out parent);
+            using var activity = _activitySource.StartActivity("runner.execute_job", System.Diagnostics.ActivityKind.Consumer, parent);
+            activity?.SetTag("agentics.job_id", job.Id);
+            activity?.SetTag("agentics.task_id", job.AgentDef?.TaskId);
+            activity?.SetTag("agentics.assembly_line_id", job.AgentDef?.AssemblyLineId);
+            activity?.SetTag("agentics.mode", "code_step");
+            await ExecuteCodeStepJobAsync(registration, job, credentialServer, ct);
+        }
+        catch (OperationCanceledException) when (ct.IsCancellationRequested) { }
+        catch (Exception ex)
+        {
+            // Its note is still there, so the next poll reports the job as ended.
+            _console.MarkupLine($"[red]code_step failed:[/] {job.Id.EscapeMarkup()} {ex.Message.EscapeMarkup()}");
+        }
+        finally
+        {
+            CodeSteps.Release(job.Id);
+        }
+    }
 
     /// <summary>
     /// Upper bound on the <c>logs</c> a code_step completion carries. The server keeps the full
@@ -41,7 +106,61 @@ public partial class AgenticsRunnerRunCommand
     {
         public string Command { get; set; } = "";
         public int? TimeoutMs { get; set; }
+
+        /// <summary>The step calls a model through the runner's Foundry login. See <see cref="BuildCodeStepModelExportLines"/>.</summary>
+        public bool? Models { get; set; }
     }
+
+    /// <summary>Where the spawner mounts the job's <see cref="AgenticsProxy"/> socket.</summary>
+    internal const string ContainerProxySocket = "/var/run/pks-agentics/proxy.sock";
+
+    /// <summary>
+    /// Which card and line the step works on. The ids are the server's own; one that does not look like an id is
+    /// refused, because scripts put them straight into URLs. An id the job does not have is left out.
+    /// </summary>
+    internal static IReadOnlyList<string> BuildCodeStepIdentityExportLines(string? taskId, string? assemblyLineId)
+    {
+        var lines = new List<string>();
+        foreach (var (name, id) in new[] { ("AGENTICS_TASK_ID", taskId), ("AGENTICS_ASSEMBLY_LINE_ID", assemblyLineId) })
+        {
+            if (string.IsNullOrEmpty(id)) continue;
+            if (!CodeStepIdRegex().IsMatch(id))
+                throw new InvalidOperationException($"{name}: the job definition has an id with characters that are not allowed");
+            lines.Add($"export {name}={ShellSingleQuote(id)}");
+        }
+        return lines;
+    }
+
+    [GeneratedRegex(@"\A[A-Za-z0-9_-][A-Za-z0-9._-]{0,199}\z")]
+    private static partial Regex CodeStepIdRegex();
+
+    /// <summary>
+    /// What <c>models: true</c> adds: the proxy socket and a token that reaches only the responses endpoint of the
+    /// runner's Foundry resource and dies with the job. The bootstrap token, which opens every host the proxy
+    /// knows, is not handed out. Throws when the runner's owner has not opened models for the project, or the
+    /// runner has no Foundry login, so the step fails instead of running without the model it asked for.
+    /// </summary>
+    internal static IReadOnlyList<string> BuildCodeStepModelExportLines(
+        AgenticsProxy proxy, AgenticsProxyOptions options, string? allowedProjects, string owner, string project)
+    {
+        if (!MayUseModels(allowedProjects, owner, project))
+            throw new InvalidOperationException(
+                $"the step asks for models, but this runner does not allow it for {owner}/{project} (set {CodeStepModelsVariable}={owner}/{project} on the runner and start it again)");
+        var host = FoundryResponsesHost(options)
+            ?? throw new InvalidOperationException(
+                "the step asks for models, but this runner has no Foundry login (run `pks foundry init` on the runner and start it again)");
+        return
+        [
+            $"export AGENTICS_PROXY_SOCKET={ContainerProxySocket}",
+            $"export AGENTICS_MODEL_TOKEN={ShellSingleQuote(proxy.IssueToken(host, [ResponsesPath], HttpMethod.Post.Method, MaxCodeStepModelCalls))}",
+            $"export AGENTICS_MODEL_HOST={ShellSingleQuote(host)}",
+        ];
+    }
+
+    private const string ResponsesPath = "/openai/v1/responses";
+
+    private static string? FoundryResponsesHost(AgenticsProxyOptions options) =>
+        options.AllowedHosts.Keys.FirstOrDefault(h => h.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// Test seam: deserializes an <c>agentDefinition</c> JSON object exactly the way the poll loop
@@ -199,6 +318,24 @@ public partial class AgenticsRunnerRunCommand
         var containerId = container.ContainerId!;
         var timeoutSeconds = CodeStepTimeoutSeconds(payload.TimeoutMs);
         string? scriptDir = null;
+        IReadOnlyList<string> stepLines;
+        try
+        {
+            stepLines =
+            [
+                .. BuildCodeStepIdentityExportLines(definition!.TaskId, definition.AssemblyLineId),
+                .. payload.Models == true
+                    ? BuildCodeStepModelExportLines(container.AgenticsProxy!, container.AgenticsProxyOptions!,
+                        CodeStepModelProjects, registration.Owner, registration.Project)
+                    : [],
+            ];
+        }
+        catch (InvalidOperationException ex)
+        {
+            await ConcludeCodeStepAsync(client, baseUrl, runId, registration, job.Id,
+                FormatCodeStepCompletion(-1, null, error: ex.Message));
+            return;
+        }
         (string Conclusion, string Logs) completion;
         try
         {
@@ -238,7 +375,7 @@ public partial class AgenticsRunnerRunCommand
             var exportLines = BuildJobAgenticsExportLines(registration, job.Id, container.JobToken,
                 agenticServerForContainer, job.AgentDef?.OperatorConfig?.ServerUrl, serverUri);
             await _spawnerService.CopyFileToContainerAsync(containerId, scriptPath,
-                Encoding.UTF8.GetBytes(BuildCodeStepScript(exportLines, workspaceFolder, payload.Command, pidFile)),
+                Encoding.UTF8.GetBytes(BuildCodeStepScript([.. exportLines, .. stepLines], workspaceFolder, payload.Command, pidFile)),
                 mode: 420 /* 0o644 */, ct);
             // The archive endpoint lands the file owned by root; hand it to the user that runs it
             // and close it to everyone else, since it carries the job's tokens. With no known user

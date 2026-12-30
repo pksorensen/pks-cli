@@ -69,6 +69,19 @@ Two things the multi-project path deliberately does not do:
 The failure counter resets once a child has been up two minutes, so a runner that worked for a
 week and then hit a transient error is not made to wait minutes for its first restart.
 
+## Code steps
+
+A `code_step` job runs one command in the task's devcontainer, without an agent.
+
+| | |
+| --- | --- |
+| `PKS_CODE_STEPS_MAX` | Code steps at the same time, 8 at most. The default, `1`, runs them one at a time and nothing beside them |
+| Same task | Never two jobs at once. The later one stays queued |
+| Agent jobs | Still one at a time. While one runs, no new code steps are started; those already running go on |
+| `codeStepPayload.models: true` | The step can call the runner's Foundry resource. It gets `AGENTICS_PROXY_SOCKET`, `AGENTICS_MODEL_TOKEN` (`POST /openai/v1/responses` only, 200 calls at most, dies with the job) and `AGENTICS_MODEL_HOST`. Without a Foundry login on the runner, or without the project in `PKS_CODE_STEP_MODELS`, the step fails before its command starts |
+| `PKS_CODE_STEP_MODELS` | The projects whose code steps may call models at this runner's expense: `owner/project`, separated by commas, or `*` for all. None by default |
+| Always set | `AGENTICS_TASK_ID` and `AGENTICS_ASSEMBLY_LINE_ID`, when the job has them |
+
 ## Installation mode (self-hosted platforms)
 
 On a box where `install.sh` has installed the whole Agentics platform, the environment carries an

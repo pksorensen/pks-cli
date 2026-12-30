@@ -1740,7 +1740,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// out of <see cref="ExecuteAsync"/>'s <c>while</c> loop so it can be exercised directly in
     /// tests (see tests/Commands/Agentics/AgenticsRunnerDegradedStartTests.cs) without driving the
     /// real infinite loop / CancelKeyPress plumbing. Returns the number of jobs this iteration
-    /// completed or dispatched (0 or 1) -- mirrors the original inline <c>jobsProcessed++</c>
+    /// completed or dispatched (one, plus the code steps started beside it) -- mirrors the original inline <c>jobsProcessed++</c>
     /// bookkeeping (the spawn-mode branch never incremented it either; unchanged here).
     /// </summary>
     internal async Task<int> PollAndDispatchOnceAsync(
@@ -1769,7 +1769,31 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         }
 
         var jobsProcessed = 0;
-        var job = (await PollForJobsAsync(registration, capabilities, ct)).FirstOrDefault(j => _threadTurns is null || !j.IsThreadTurn);
+        RunnerJob? job = null;
+        var taskKeys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var queued in await PollForJobsAsync(registration, capabilities, ct))
+        {
+            if (_threadTurns is not null && queued.IsThreadTurn) continue;
+            // Two jobs of one task share a container and its sockets, so the later one waits. These two
+            // kinds have no container.
+            var sharesContainer = queued.AgentDef?.JobType != "chat_llm" && !queued.IsMcpTask;
+            if (sharesContainer && (!taskKeys.Add(TaskKey(queued)) || CodeSteps.HasTask(TaskKey(queued)))) continue;
+
+            if (queued.IsCodeStep && credentialServer != null && !settings.InProcess
+                && (await _capabilityProbe.GetStatusAsync(ct)).DockerAvailable)
+            {
+                if (!CodeSteps.TryTake(queued.Id, TaskKey(queued))) continue;
+                jobsProcessed++;
+                var step = Task.Run(() => RunCodeStepAsync(registration, queued, credentialServer, ct));
+                TrackRunningJob(step);
+                if (CodeSteps.Limit > 1) continue;
+                // One at a time is one at a time: no agent job beside it either.
+                await step;
+                return jobsProcessed;
+            }
+
+            job ??= queued;
+        }
 
         if (job != null)
         {
@@ -1803,25 +1827,15 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             }
             else if (job.IsCodeStep)
             {
-                // code_step: one shell command in the same devcontainer an agent job gets, no
-                // Operator/Claude. Runs inline like the agent spawn path below, for the same reason:
-                // the warm container and its per-task socket dirs are not shared between two jobs
-                // at once. Same pre-claim refusal as the spawn path, so a runner that cannot spawn
-                // leaves the job queued instead of claiming and failing it.
-                var spawnStatus = credentialServer != null && !settings.InProcess ? await _capabilityProbe.GetStatusAsync(ct) : null;
-                if (credentialServer == null || settings.InProcess || spawnStatus is not { DockerAvailable: true })
-                {
-                    var reason = settings.InProcess
-                        ? "--inprocess runners have no job container"
-                        : spawnStatus?.Reason ?? "devcontainer spawning was unavailable at startup";
-                    if (_declinedSpawnJobIds.Add(job.Id))
-                        _console.MarkupLine($"[grey]Declining code_step job {job.Id.EscapeMarkup()} — {reason.EscapeMarkup()}; leaving it queued for a capable runner.[/]");
-                }
-                else
-                {
-                    await ExecuteCodeStepJobAsync(registration, job, credentialServer, ct);
-                    jobsProcessed++;
-                }
+                // A code step this runner can run was started above. Same pre-claim refusal as the
+                // spawn path, so a runner that cannot spawn leaves the job queued instead of claiming
+                // and failing it.
+                var reason = settings.InProcess
+                    ? "--inprocess runners have no job container"
+                    : credentialServer == null ? "devcontainer spawning was unavailable at startup"
+                    : (await _capabilityProbe.GetStatusAsync(ct)).Reason;
+                if (_declinedSpawnJobIds.Add(job.Id))
+                    _console.MarkupLine($"[grey]Declining code_step job {job.Id.EscapeMarkup()} — {reason.EscapeMarkup()}; leaving it queued for a capable runner.[/]");
             }
             else if (job.AgentDef?.JobType == "chat_llm")
             {
@@ -2781,12 +2795,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var codexIsAgent = string.Equals(job.AgentDef?.OperatorConfig?.Agent?.Trim(), "codex", StringComparison.OrdinalIgnoreCase);
         if (codexIsAgent && string.IsNullOrEmpty(codexBaseUrl)
             && !scriptLines.ToString().Contains("export OPENAI_API_KEY=", StringComparison.Ordinal)
-            && agenticsProxyOptions.AllowedHosts.Keys.FirstOrDefault(h => h.EndsWith(".openai.azure.com", StringComparison.OrdinalIgnoreCase)) is { } codexHost)
+            && FoundryResponsesHost(agenticsProxyOptions) is { } codexHost)
         {
             var codexBridgePath = $"{vibecastHome}/codex-bridge.js";
             await WriteContainerFileAsync(codexBridgePath, SocketBridgeScript(CodexBridgePort, "/var/run/pks-agentics/proxy.sock"));
             scriptLines.AppendLine($"node {codexBridgePath} > {vibecastHome}/codex-bridge.log 2>&1 &");
-            scriptLines.AppendLine($"export OPENAI_API_KEY='{agenticsProxy.IssueToken(codexHost, ["/openai/v1/responses"])}'");
+            scriptLines.AppendLine($"export OPENAI_API_KEY='{agenticsProxy.IssueToken(codexHost, [ResponsesPath])}'");
             scriptLines.AppendLine($"export VIBECAST_CODEX_BASE_URL='http://127.0.0.1:{CodexBridgePort}/openai/v1'");
         }
 
@@ -4413,7 +4427,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         return offset;
     }
 
-    /// <summary>Jobs with a note run inside the poll loop, so between two polls none of them can be running here.</summary>
+    /// <summary>Apart from thread turns and code steps, jobs with a note run inside the poll loop, so between two polls none of them can be running here.</summary>
     private async Task ReportJobsLeftBehindAsync(AgenticsRunnerRegistration registration, CancellationToken ct)
     {
         try
@@ -4422,7 +4436,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             client.DefaultRequestHeaders.Authorization = new AuthenticationHeaderValue("Bearer", registration.Token);
             foreach (var id in await _jobNotes!.ReportLeftBehindAsync(
                 client, $"{registration.ApiBase}/api/owners/{registration.Owner}/projects/{registration.Project}",
-                taskId => StopTaskContainersAsync(registration, taskId), ct, jobId => _threadTurns?.IsRunning(jobId) ?? false))
+                taskId => StopTaskContainersAsync(registration, taskId), ct, IsRunningBesideTheLoop))
             {
                 _console.MarkupLine($"[yellow]Job {id.EscapeMarkup()} was left behind when the runner stopped, and is now reported as cancelled.[/]");
             }
