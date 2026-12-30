@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.51.0](https://github.com/pksorensen/pks-cli/compare/v7.50.0...v7.51.0) (2026-12-30)
+
+
+### Features
+
+* **wsl:** choose a project from a list after sign-in ([2bd03c8](https://github.com/pksorensen/pks-cli/commit/2bd03c827a0b2dcba375017df8676137199c4b10))
+
 ## [7.50.0](https://github.com/pksorensen/pks-cli/compare/v7.49.0...v7.50.0) (2026-12-30)
 
 
