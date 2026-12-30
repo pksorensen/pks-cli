@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.53.1](https://github.com/pksorensen/pks-cli/compare/v7.53.0...v7.53.1) (2026-12-30)
+
+
+### Bug Fixes
+
+* **foundry:** reuse the access token instead of redeeming the sign-in for every model call ([49a5d37](https://github.com/pksorensen/pks-cli/commit/49a5d37af9adf0baa5bd167f493feaa3647a36e4))
+
 ## [7.53.0](https://github.com/pksorensen/pks-cli/compare/v7.52.0...v7.53.0) (2026-12-30)
 
 
