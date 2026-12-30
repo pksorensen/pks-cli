@@ -212,6 +212,7 @@ public partial class AgenticsRunnerRunCommand
             {
                 if (message != last) log(last = message);
             });
+            foreach (var warning in result.Warnings) log(warning);
             if (!result.Success || result.ContainerId is null)
                 throw new InvalidOperationException($"{result.Message} {string.Join("; ", result.Errors)}".Trim());
             return (result.ContainerId, string.IsNullOrWhiteSpace(result.RemoteUser) ? null : result.RemoteUser);

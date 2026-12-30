@@ -2287,6 +2287,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             tailCts.Cancel();
             try { await tailTask; } catch { /* tail flushes on cancel */ }
 
+            foreach (var warning in spawnResult.Warnings)
+            {
+                _console.MarkupLine($"[yellow]Warning:[/] {warning.EscapeMarkup()}");
+                await PostJobLogChunkAsync(client, baseUrl, runId, job.Id, $"Warning: {warning}\n", ct);
+            }
+
             if (!spawnResult.Success || spawnResult.ContainerId == null)
             {
                 var errorMsg = string.Join("; ", new[] { spawnResult.Message }
@@ -2361,7 +2367,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var runId = container.RunId!;
         if (container.FailureMessage is { } spawnFailure)
         {
-            await PatchJobStatusAsync(client, baseUrl, runId, job.Id, "completed", "failure", ct);
+            await PatchJobStatusWithLogsAsync(client, baseUrl, runId, job.Id, "completed", "failure", spawnFailure, ct);
             await ReportJobResultAsync(registration, "failed", spawnFailure, ct);
             return;
         }
@@ -8094,6 +8100,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             GitUrl = gitUrl,
             GitBranch = gitBranch,
             RemoveExistingContainer = true,
+            RefuseHostAccess = true,
             InlineDevcontainerFiles = job.AgentDef?.DevcontainerFiles,
             DevcontainerTemplate = job.AgentDef?.DevcontainerTemplate,
             // Hard memory cap for the spawned devcontainer. Defaults to 8 GiB to protect

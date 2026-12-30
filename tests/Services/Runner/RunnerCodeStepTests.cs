@@ -679,7 +679,7 @@ public class RunnerCodeStepTests : IDisposable
     {
         string? script = null;
         var spawner = new Mock<IDevcontainerSpawnerService>();
-        spawner.Setup(x => x.SpawnLocalAsync(It.IsAny<DevcontainerSpawnOptions>(), It.IsAny<Action<string>?>(), It.IsAny<CancellationToken>()))
+        spawner.Setup(x => x.SpawnLocalAsync(It.Is<DevcontainerSpawnOptions>(o => o.RefuseHostAccess), It.IsAny<Action<string>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(spawned ?? new DevcontainerSpawnResult { Success = true, ContainerId = "0123456789abcdef", RemoteUser = "node" });
         spawner.Setup(x => x.ExecInContainerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Action<string>?>(), It.IsAny<string?>()))
             .Returns((string _, string cmd, string? _, int _, Action<string>? onOutput, string? _) =>
@@ -779,6 +779,18 @@ public class RunnerCodeStepTests : IDisposable
 
         completion.Should().Contain("\"success\"");
         script.Should().Contain("export AGENTICS_TOKEN='run'\\''tok'\n");
+    }
+
+    [Fact]
+    [Trait("Category", "Core")]
+    public async Task Step_WhoseDevcontainerIsRefused_EndsWithTheReason()
+    {
+        var reason = DevcontainerHostAccess.Explain(["docker's socket on the host"]);
+        var (script, completion, _) = await RunStepOnAsync(new StepPlatform(PlainStep, "rnt_job_j1_ab"),
+            spawned: new DevcontainerSpawnResult { Success = false, Message = reason });
+
+        script.Should().BeNull();
+        completion.Should().Contain("\"failure\"").And.Contain("asks for access to the runner").And.Contain("socket on the host");
     }
 
     [Fact]

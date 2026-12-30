@@ -477,6 +477,13 @@ public class DevcontainerSpawnOptions
     public RebuildBehavior RebuildBehavior { get; set; } = RebuildBehavior.Auto;
 
     /// <summary>
+    /// Refuse a devcontainer.json that asks for the host (see DevcontainerHostAccess). Set for jobs,
+    /// whose file comes from a repository; a person who opens their own project decides for themselves.
+    /// Needs the bootstrap workflow.
+    /// </summary>
+    public bool RefuseHostAccess { get; set; }
+
+    /// <summary>
     /// Whether to skip the rebuild prompt and continue with existing container even if config changed
     /// </summary>
     public bool SkipRebuild { get; set; } = false;

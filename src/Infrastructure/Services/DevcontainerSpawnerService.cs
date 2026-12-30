@@ -374,6 +374,16 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                     options.ProjectName,
                     onProgress);
 
+                if (options.RefuseHostAccess
+                    && await RefuseHostAccessAsync(bootstrapContainer.ContainerId, $"/workspaces/{options.ProjectName}", result.Warnings) is { } refusal)
+                {
+                    result.Success = false;
+                    result.Message = refusal;
+                    onProgress?.Invoke(refusal);
+                    await CleanupFailedSpawnAsync(volumeName, null);
+                    return result;
+                }
+
                 ct.ThrowIfCancellationRequested();
 
                 // Step 7: Run devcontainer up inside bootstrap container
@@ -2560,6 +2570,25 @@ DEVCONTAINER_EOF";
         {
             _logger.LogWarning(ex, "Failed to merge build args into devcontainer.json");
         }
+    }
+
+    /// <summary>
+    /// Why the project's devcontainer.json may not be started for a job, or null when it may. Looks at
+    /// the file as it lies in the volume, before the runner's own mounts are added to it.
+    /// </summary>
+    internal async Task<string?> RefuseHostAccessAsync(string bootstrapContainerId, string workspaceFolder, List<string> warnings)
+    {
+        var read = await ExecuteInBootstrapAsync(
+            bootstrapContainerId, $"cat '{workspaceFolder}/.devcontainer/devcontainer.json'", timeoutSeconds: 10);
+        if (!read.Success)
+        {
+            warnings.Add("devcontainer.json could not be read, so it was not checked");
+            return null;
+        }
+
+        var verdict = Runner.DevcontainerHostAccess.Check(read.Output);
+        warnings.AddRange(verdict.Noted.Select(note => $"devcontainer.json: {note}"));
+        return verdict.Refused.Count > 0 ? Runner.DevcontainerHostAccess.Explain(verdict.Refused) : null;
     }
 
     /// <summary>
