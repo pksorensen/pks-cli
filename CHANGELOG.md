@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.52.0](https://github.com/pksorensen/pks-cli/compare/v7.51.2...v7.52.0) (2026-12-30)
+
+
+### Features
+
+* **runner:** code steps can call models, and run side by side when asked ([a24680b](https://github.com/pksorensen/pks-cli/commit/a24680ba36b3f05e8acc7a9ac4800833921c6d4a))
+
 ## [7.51.2](https://github.com/pksorensen/pks-cli/compare/v7.51.1...v7.51.2) (2026-12-30)
 
 
