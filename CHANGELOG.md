@@ -49,6 +49,22 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.55.0](https://github.com/pksorensen/pks-cli/compare/v7.54.0...v7.55.0) (2026-12-30)
+
+
+### Features
+
+* **runner:** give every job its own platform token ([89e5429](https://github.com/pksorensen/pks-cli/commit/89e5429241812479766e133f82e625f68295c7bb))
+* **runner:** refuse a devcontainer that asks for the runner's machine ([32e3a4c](https://github.com/pksorensen/pks-cli/commit/32e3a4c4b4900dc203b54fabe220b701e018cb5e))
+
+
+### Bug Fixes
+
+* **runner:** give a job that answers a chat its own token too ([d34b4ef](https://github.com/pksorensen/pks-cli/commit/d34b4effc02227f3a9f6c0864f75619ab2aa78dd))
+* **runner:** keep chats working with job tokens, and refuse a devcontainer that cannot be read ([2b8bdc0](https://github.com/pksorensen/pks-cli/commit/2b8bdc0b092cb5b6b20cb74f9fb7cbcf2fad5090))
+* **runner:** mask a job's own token in exported sessions ([472bf25](https://github.com/pksorensen/pks-cli/commit/472bf25af12a302dc527821760833d42e8861f7c))
+* **runner:** the project chat works with the newest GPT models ([ea46d4c](https://github.com/pksorensen/pks-cli/commit/ea46d4c355ba6f6435ba086e08d6599bdd37acc8))
+
 ## [7.54.0](https://github.com/pksorensen/pks-cli/compare/v7.53.1...v7.54.0) (2026-12-30)
 
 
