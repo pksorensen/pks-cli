@@ -5442,6 +5442,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             ".mcp.json",
             // devcontainer CLI materializes this beside a server-supplied config.
             ".devcontainer/override-config-devcontainer-*.json",
+            // A repository without a devcontainer of its own gets one from the spawner (template
+            // or minimal default). That whole directory is runner scaffolding, and left visible it
+            // blocks stop_broadcast for a job that may change exactly one file: on 2026-12-30 an
+            // arvoworks-www job committed its one line and was refused three times. The tracked
+            // check below skips this entry when the repository tracks anything under it.
+            ".devcontainer/",
         };
 
         if (devcontainerFiles is not null)

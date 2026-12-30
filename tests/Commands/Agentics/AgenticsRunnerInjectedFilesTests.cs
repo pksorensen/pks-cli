@@ -90,6 +90,67 @@ public class AgenticsRunnerInjectedFilesTests
         }
     }
 
+    [Fact]
+    public void BuildRunnerGitExcludeScript_HidesAGeneratedDevcontainerDirectory()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var repo = NewRepo();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(repo, ".devcontainer"));
+            File.WriteAllText(Path.Combine(repo, ".devcontainer", "devcontainer.json"), "{}\n");
+            File.WriteAllText(Path.Combine(repo, ".devcontainer", "post-create.sh"), "true\n");
+            File.WriteAllText(Path.Combine(repo, "keep.txt"), "real work\n");
+
+            Run(repo, "bash", "-c", AgenticsRunnerRunCommand.BuildRunnerGitExcludeScript(null));
+
+            Run(repo, "git", "status", "--short", "--untracked-files=all").Trim().Should().Be("?? keep.txt");
+        }
+        finally
+        {
+            Directory.Delete(repo, recursive: true);
+        }
+    }
+
+    [Fact]
+    public void BuildRunnerGitExcludeScript_KeepsARepositorysOwnDevcontainerVisible()
+    {
+        if (OperatingSystem.IsWindows()) return;
+
+        var repo = NewRepo();
+        try
+        {
+            Directory.CreateDirectory(Path.Combine(repo, ".devcontainer"));
+            File.WriteAllText(Path.Combine(repo, ".devcontainer", "devcontainer.json"), "{}\n");
+            Run(repo, "git", "add", ".devcontainer/devcontainer.json");
+            Run(repo, "git", "commit", "-qm", "own devcontainer");
+            File.WriteAllText(Path.Combine(repo, ".devcontainer", "new-feature.sh"), "true\n");
+
+            Run(repo, "bash", "-c", AgenticsRunnerRunCommand.BuildRunnerGitExcludeScript(null));
+
+            Run(repo, "git", "status", "--short", "--untracked-files=all").Trim()
+                .Should().Be("?? .devcontainer/new-feature.sh");
+        }
+        finally
+        {
+            Directory.Delete(repo, recursive: true);
+        }
+    }
+
+    private static string NewRepo()
+    {
+        var repo = Path.Combine(Path.GetTempPath(), "runner-excludes-" + Guid.NewGuid().ToString("N"));
+        Directory.CreateDirectory(repo);
+        Run(repo, "git", "init", "-q");
+        Run(repo, "git", "config", "user.name", "Runner Test");
+        Run(repo, "git", "config", "user.email", "runner@example.invalid");
+        File.WriteAllText(Path.Combine(repo, "README.md"), "x\n");
+        Run(repo, "git", "add", "README.md");
+        Run(repo, "git", "commit", "-qm", "baseline");
+        return repo;
+    }
+
     private static string Run(string workingDirectory, string fileName, params string[] args)
     {
         var start = new ProcessStartInfo(fileName)
