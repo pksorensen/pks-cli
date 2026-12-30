@@ -243,7 +243,7 @@ public class RunnerCodeStepTests : IDisposable
     public void JobAgenticsExportLines_PinTheStartShLines()
     {
         var lines = AgenticsRunnerRunCommand.BuildJobAgenticsExportLines(
-            Registration(), "job-123", "jt", "172.17.0.1:3000", operatorServerUrl: null,
+            Registration(), "job-123", "jt", null, "172.17.0.1:3000", operatorServerUrl: null,
             new Uri("https://agentics.example:8443/"));
 
         lines.Should().Equal(
@@ -262,7 +262,7 @@ public class RunnerCodeStepTests : IDisposable
     public void JobAgenticsExportLines_OmitPksToken_WhenNoJobTokenWasMinted()
     {
         var lines = AgenticsRunnerRunCommand.BuildJobAgenticsExportLines(
-            Registration(), "job-123", null, "h:1", null, new Uri("https://agentics.example/"));
+            Registration(), "job-123", null, null, "h:1", null, new Uri("https://agentics.example/"));
 
         lines.Should().NotContain(l => l.StartsWith("export PKS_TOKEN"));
         lines.Should().Contain("export AGENTICS_BASE_URL='https://agentics.example'");
@@ -619,15 +619,20 @@ public class RunnerCodeStepTests : IDisposable
 
     // ── the whole step, with the container played by a mock ──────────────────────────────
 
-    private sealed class StepPlatform(string definitionJson) : HttpMessageHandler
+    private sealed class StepPlatform(string definitionJson, string? jobToken) : HttpMessageHandler
     {
         public ConcurrentQueue<string> Patches { get; } = new();
+        public ConcurrentQueue<string> Claims { get; } = new();
+        public ConcurrentQueue<string> Logs { get; } = new();
+        public ConcurrentQueue<string?> Bearers { get; } = new();
 
         /// <summary>Everything the job posted, in order: <c>logs:&lt;chunk&gt;</c>, <c>progress:&lt;json&gt;</c>, <c>patch:&lt;json&gt;</c>.</summary>
         public ConcurrentQueue<string> Posts { get; } = new();
 
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
+            Bearers.Enqueue(request.Headers.Authorization?.Parameter);
+            if (request.RequestUri!.AbsolutePath.EndsWith("/generate-jitconfig")) Claims.Enqueue(await request.Content!.ReadAsStringAsync(ct));
             if (request.Method == HttpMethod.Patch)
             {
                 var patch = await request.Content!.ReadAsStringAsync(ct);
@@ -635,14 +640,18 @@ public class RunnerCodeStepTests : IDisposable
                 Posts.Enqueue("patch:" + patch);
             }
             else if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/logs"))
-                Posts.Enqueue("logs:" + await request.Content!.ReadAsStringAsync(ct));
+            {
+                var chunk = await request.Content!.ReadAsStringAsync(ct);
+                Logs.Enqueue(chunk);
+                Posts.Enqueue("logs:" + chunk);
+            }
             else if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/progress"))
                 Posts.Enqueue("progress:" + await request.Content!.ReadAsStringAsync(ct));
             // The queue names the job only; what it runs comes with the claim.
             var json = request.RequestUri!.AbsolutePath switch
             {
                 var p when p.EndsWith("/runners/jobs") => """{"jobs":[{"id":"job-0123456789","runId":"r1","needs":["code-step:v1"]}]}""",
-                var p when p.EndsWith("/generate-jitconfig") => "{\"runId\":\"r1\",\"job\":{\"agentDefinition\":" + definitionJson + "}}",
+                var p when p.EndsWith("/generate-jitconfig") => "{\"runId\":\"r1\"," + (jobToken is null ? "" : $"\"jobToken\":\"{jobToken}\",") + "\"job\":{\"agentDefinition\":" + definitionJson + "}}",
                 _ => "{}",
             };
             return new(HttpStatusCode.OK) { Content = new StringContent(json, Encoding.UTF8, "application/json") };
@@ -651,7 +660,7 @@ public class RunnerCodeStepTests : IDisposable
 
     private static async Task<(string? Script, string Completion)> RunStepAsync(string definitionJson, string? foundryResource, string? modelProjects = "*")
     {
-        var (script, completion, _) = await RunStepWithPostsAsync(definitionJson, foundryResource, modelProjects);
+        var (script, completion, _) = await RunStepOnAsync(new StepPlatform(definitionJson, jobToken: null), foundryResource, modelProjects);
         return (script, completion);
     }
 
@@ -659,10 +668,19 @@ public class RunnerCodeStepTests : IDisposable
     private static async Task<(string? Script, string Completion, string[] Posts)> RunStepWithPostsAsync(
         string definitionJson, string? foundryResource, string? modelProjects = "*", string[]? stepOutput = null, int stepExit = 0)
     {
+        var platform = new StepPlatform(definitionJson, jobToken: null);
+        var (script, completion, _) = await RunStepOnAsync(platform, foundryResource, modelProjects, stepOutput: stepOutput, stepExit: stepExit);
+        return (script, completion, [.. platform.Posts]);
+    }
+
+    private static async Task<(string? Script, string Completion, AgenticsRunnerRunCommand Command)> RunStepOnAsync(
+        StepPlatform platform, string? foundryResource = null, string? modelProjects = "*", DevcontainerSpawnResult? spawned = null,
+        string[]? stepOutput = null, int stepExit = 0)
+    {
         string? script = null;
         var spawner = new Mock<IDevcontainerSpawnerService>();
         spawner.Setup(x => x.SpawnLocalAsync(It.IsAny<DevcontainerSpawnOptions>(), It.IsAny<Action<string>?>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync(new DevcontainerSpawnResult { Success = true, ContainerId = "0123456789abcdef", RemoteUser = "node" });
+            .ReturnsAsync(spawned ?? new DevcontainerSpawnResult { Success = true, ContainerId = "0123456789abcdef", RemoteUser = "node" });
         spawner.Setup(x => x.ExecInContainerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Action<string>?>(), It.IsAny<string?>()))
             .Returns((string _, string cmd, string? _, int _, Action<string>? onOutput, string? _) =>
             {
@@ -674,7 +692,6 @@ public class RunnerCodeStepTests : IDisposable
             .Callback((string _, string path, byte[] content, int _, CancellationToken _) => { if (path.EndsWith("/run.sh")) script = Encoding.UTF8.GetString(content); })
             .Returns(Task.CompletedTask);
 
-        var platform = new StepPlatform(definitionJson);
         var command = CreateCommand(dockerAvailable: true, platform, maxCodeSteps: 1, spawner.Object, foundryResource, modelProjects);
         var registration = Registration();
         registration.Server = "https://agentics.test";
@@ -684,7 +701,7 @@ public class RunnerCodeStepTests : IDisposable
             new GitCredentialServer(new Mock<IGitHubAuthenticationService>().Object, Guid.NewGuid().ToString("n")[..8]),
             null, null, "m", false, CancellationToken.None);
 
-        return (script, platform.Patches.Single(p => p.Contains("\"completionReason\"")), [.. platform.Posts]);
+        return (script, platform.Patches.Single(p => p.Contains("\"completionReason\"")), command);
     }
 
     [Fact]
@@ -736,6 +753,32 @@ public class RunnerCodeStepTests : IDisposable
         AgenticsRunnerRunCommand.CodeStepFinishedMessage(
             AgenticsRunnerRunCommand.FormatCodeStepCompletion(124, "x", timedOut: true, timeoutSeconds: 60).Logs)
             .Should().Be("exit 124 (timed out after 60s)");
+    }
+
+    private const string PlainStep = """{"jobType":"code_step","taskId":"t1","codeStepPayload":{"command":"./watch.sh"}}""";
+
+    [Fact]
+    [Trait("Category", "Core")]
+    public async Task Step_GetsTheJobsToken_AndTheRunnerKeepsItsOwnForItsOwnCalls()
+    {
+        var platform = new StepPlatform(PlainStep, "rnt_job_j1_ab");
+        var (script, completion, _) = await RunStepOnAsync(platform);
+
+        completion.Should().Contain("\"success\"");
+        script.Should().Contain("export AGENTICS_TOKEN='rnt_job_j1_ab'\n").And.NotContain("tok'");
+        platform.Claims.Should().ContainSingle().Which.Should().Contain("\"jobToken\":true");
+        platform.Bearers.Where(b => b is not null).Should().NotBeEmpty().And.OnlyContain(b => b == Registration().Token);
+        platform.Patches.Concat(platform.Logs).Should().NotContain(t => t.Contains("rnt_job_"));
+    }
+
+    [Fact]
+    [Trait("Category", "Core")]
+    public async Task Step_OnAPlatformWithoutJobTokens_RunsWithTheRunnersToken_AsBefore()
+    {
+        var (script, completion, _) = await RunStepOnAsync(new StepPlatform(PlainStep, jobToken: null));
+
+        completion.Should().Contain("\"success\"");
+        script.Should().Contain("export AGENTICS_TOKEN='run'\\''tok'\n");
     }
 
     [Fact]

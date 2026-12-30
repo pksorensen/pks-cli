@@ -373,7 +373,7 @@ public partial class AgenticsRunnerRunCommand
             var pidFile = $"{scriptDir}/pid";
 
             var (serverUri, _, _, agenticServerForContainer) = ResolveContainerServer(registration);
-            var exportLines = BuildJobAgenticsExportLines(registration, job.Id, container.JobToken,
+            var exportLines = BuildJobAgenticsExportLines(registration, job.Id, container.JobToken, container.PlatformToken,
                 agenticServerForContainer, job.AgentDef?.OperatorConfig?.ServerUrl, serverUri);
             await _spawnerService.CopyFileToContainerAsync(containerId, scriptPath,
                 Encoding.UTF8.GetBytes(BuildCodeStepScript([.. exportLines, .. stepLines], workspaceFolder, payload.Command, pidFile)),
@@ -552,6 +552,8 @@ public partial class AgenticsRunnerRunCommand
         public string? AgentUser { get; set; }
         public DevcontainerSpawnOptions? SpawnOptions { get; set; }
         public string? JobToken { get; set; }
+        /// <summary>The platform's token for this job; null from a platform that issues none.</summary>
+        public string? PlatformToken { get; set; }
         /// <summary>The claim response (generate-jitconfig), once the job is claimed.</summary>
         public JsonElement? ClaimData { get; set; }
         /// <summary>Set when the job was claimed but the devcontainer could not be spawned.</summary>
@@ -600,11 +602,46 @@ public partial class AgenticsRunnerRunCommand
         return !string.IsNullOrWhiteSpace(resolved) && resolved != "UNKNOWN" ? resolved : agentUser;
     }
 
+    private int _saidNoPlatformToken;
+
+    /// <summary>The job's token from a claim answer. Says once per runner start that there is none.</summary>
+    internal string? ReadPlatformToken(JsonElement claim)
+    {
+        var token = PlatformJobToken.Read(claim);
+        if (token is null && Interlocked.Exchange(ref _saidNoPlatformToken, 1) == 0)
+            _console.MarkupLine("[yellow]This platform does not issue a token per job yet; jobs get the runner's own token, as before.[/]");
+        return token;
+    }
+
+    /// <summary>
+    /// The script an in-process job is started with. The runner's registration credentials can be in
+    /// the environment that tmux passes on, and are no business of the job's.
+    /// </summary>
+    internal static string BuildInProcessLaunchScript(string command) =>
+        "#!/bin/bash\n"
+        + "rm -f -- \"$0\"\n"
+        + "unset AGENTICS_REGISTRATION_TOKEN AGENTICS_RUNNER_TOKEN\n"
+        + command + "\n";
+
+    /// <summary>Writes a file that nobody but this user can read at any moment.</summary>
+    internal static async Task WriteOwnerOnlyFileAsync(string path, string content, CancellationToken ct)
+    {
+        File.Delete(path);
+        var options = new FileStreamOptions { Mode = FileMode.CreateNew, Access = FileAccess.Write, Share = FileShare.None };
+        if (!OperatingSystem.IsWindows())
+            options.UnixCreateMode = UnixFileMode.UserRead | UnixFileMode.UserWrite;
+        await using var writer = new StreamWriter(path, options);
+        await writer.WriteAsync(content.AsMemory(), ct);
+    }
+
     /// <summary>
     /// The AGENTICS_* environment of a container job, as shell export lines: AGENTICS_SERVER and
     /// its deprecated alias AGENTIC_SERVER, AGENTICS_PROJECT, AGENTICS_JOB_ID, PKS_TOKEN (when a job
     /// token was minted), AGENTICS_TOKEN, AGENTICS_OWNER, AGENTICS_PROJECT_NAME and
     /// AGENTICS_BASE_URL. start.sh and the code_step script both write exactly these lines.
+    ///
+    /// AGENTICS_TOKEN is the token the platform issued for this job. Only a platform that issues
+    /// none leaves the runner's own token here, as before.
     ///
     /// PKS_TOKEN is the bearer for this job's credential socket. The helper and askpass scripts
     /// read it first and fall back to a value baked in when they were generated -- and those
@@ -617,6 +654,7 @@ public partial class AgenticsRunnerRunCommand
         AgenticsRunnerRegistration registration,
         string jobId,
         string? jobToken,
+        string? platformToken,
         string agenticServerForContainer,
         string? operatorServerUrl,
         Uri serverUri)
@@ -628,7 +666,7 @@ public partial class AgenticsRunnerRunCommand
         };
         if (jobToken is not null)
             lines.Add($"export PKS_TOKEN='{jobToken}'");
-        lines.Add($"export AGENTICS_TOKEN={ShellSingleQuote(registration.Token)}");
+        lines.Add($"export AGENTICS_TOKEN={ShellSingleQuote(platformToken ?? registration.Token)}");
         lines.Add($"export AGENTICS_OWNER='{registration.Owner}'");
         lines.Add($"export AGENTICS_PROJECT_NAME='{registration.Project}'");
         var agenticsBaseUrl = $"{serverUri.Scheme}://{serverUri.Host}{(serverUri.IsDefaultPort ? "" : $":{serverUri.Port}")}";

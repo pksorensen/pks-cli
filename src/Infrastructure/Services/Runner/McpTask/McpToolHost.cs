@@ -30,7 +30,7 @@ public sealed class StdioMcpServerLauncher : IMcpServerLauncher
     internal static readonly string[] StrippedEnvVars =
     [
         "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
-        "AGENTICS_REGISTRATION_TOKEN", "AGENTICS_RUNNER_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
+        "AGENTICS_REGISTRATION_TOKEN", "AGENTICS_RUNNER_TOKEN", "AGENTICS_TOKEN", "GH_TOKEN", "GITHUB_TOKEN",
     ];
 
     public async Task<IMcpServerSession> StartAsync(string serverName, McpTaskServerConfig config, CancellationToken ct)

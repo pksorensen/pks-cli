@@ -343,6 +343,21 @@ public class ThreadLaneTests
     }
 
     [Fact]
+    public async Task The_lane_offers_job_tokens_and_works_whether_or_not_it_gets_one()
+    {
+        using var f = new ThreadLaneFixture();
+        var lane = f.Start();
+        f.Platform.JobToken = "rnt_job_a_1";
+        f.Platform.Queue("a", "poul/one", f.HostId, Thread(1));
+        await lane.PassAsync(None);
+        await Until(() => f.Workers(1).Count == 1, "the worker");
+
+        f.Platform.CallsTo("runners/jobs").Should().OnlyContain(c => c.Body.Contains("job-token:v1"));
+        f.Platform.CallsTo("generate-jitconfig").Should().ContainSingle().Which.Body.Should().Contain("\"jobToken\":true");
+        f.Platform.Calls.Should().NotContain(c => c.Bearer.Contains("rnt_job_"));
+    }
+
+    [Fact]
     public async Task A_crash_between_claim_and_start_is_picked_up_by_the_next_runner()
     {
         using var f = new ThreadLaneFixture();

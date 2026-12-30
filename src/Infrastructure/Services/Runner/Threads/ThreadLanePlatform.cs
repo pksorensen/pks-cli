@@ -119,7 +119,7 @@ public sealed class ThreadLanePlatform(HttpClient http)
     {
         var host = ThreadLaneNames.HostCapabilityPrefix + hostId;
         string[] capabilities =
-            [ThreadLaneNames.ThreadCapability, host, .. agents.Select(a => ThreadLaneNames.AgentCapabilityPrefix + a)];
+            [ThreadLaneNames.ThreadCapability, host, PlatformJobToken.Capability, .. agents.Select(a => ThreadLaneNames.AgentCapabilityPrefix + a)];
 
         var body = await SendAsync(HttpMethod.Post, $"{Base(registration)}/runners/jobs", registration.Token, new { capabilities }, ct);
         if (Get(body, "jobs") is not { ValueKind: JsonValueKind.Array } jobs) return [];
@@ -178,7 +178,9 @@ public sealed class ThreadLanePlatform(HttpClient http)
         try
         {
             var body = await SendAsync(HttpMethod.Post, $"{Base(wake.Registration)}/runners/generate-jitconfig",
-                wake.Registration.Token, new { jobId = wake.JobId, name = runnerName }, ct);
+                wake.Registration.Token, new { jobId = wake.JobId, name = runnerName, jobToken = true }, ct);
+            // The answer's jobToken is left where it is: a worker talks to the platform with the
+            // token of its wake-grant, which is narrower still, and nothing else runs for a wake.
             return Text(body, "runId") ?? throw new InvalidDataException("the claim answer has no runId");
         }
         catch (ThreadLanePlatformException ex) when (ex.Status == HttpStatusCode.Conflict)

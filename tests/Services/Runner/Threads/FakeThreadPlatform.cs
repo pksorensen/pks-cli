@@ -51,6 +51,9 @@ internal sealed class FakeThreadPlatform : IDisposable
     /// <summary>A runner that is registered already, as an ordinary one is before it has threads.</summary>
     public string Register(string project) { lock (_gate) return _tokens[project] = $"runner-token-{++_tokenNumber}"; }
 
+    /// <summary>Given to a runner that asks for one when it claims. Null: this platform has none.</summary>
+    public string? JobToken { get; set; }
+
     public const string ThreadToken = "thread-token-that-must-not-leak";
 
     public FakeThreadPlatform()
@@ -157,7 +160,9 @@ internal sealed class FakeThreadPlatform : IDisposable
                     var wanted = _jobs.Single(j => j.Id == (string)body["jobId"]!);
                     if (wanted.Status != "queued") return (409, new JsonObject { ["error"] = "taken" });
                     wanted.Status = "claimed";
-                    return (200, new JsonObject { ["runId"] = $"run-{wanted.Id}" });
+                    var claim = new JsonObject { ["runId"] = $"run-{wanted.Id}" };
+                    if (JobToken is not null && (bool?)body["jobToken"] == true) claim["jobToken"] = JobToken;
+                    return (200, claim);
             }
             if (rest.EndsWith("/wake-grant"))
             {

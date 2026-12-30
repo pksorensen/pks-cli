@@ -82,6 +82,17 @@ A `code_step` job runs one command in the task's devcontainer, without an agent.
 | `PKS_CODE_STEP_MODELS` | The projects whose code steps may call models at this runner's expense: `owner/project`, separated by commas, or `*` for all. None by default |
 | Always set | `AGENTICS_TASK_ID` and `AGENTICS_ASSEMBLY_LINE_ID`, when the job has them |
 
+## A job's own token
+
+A runner that starts processes for jobs reports `job-token:v1` and asks for a token when it claims
+(`"jobToken": true`). The platform answers with a token that is good for that job only, and
+everything the job starts gets it as `AGENTICS_TOKEN`. The runner keeps its registration token for
+its own calls: polling, claiming, reporting, the chat channel. A platform that does not know the
+request answers without one; jobs then get the runner's token as before, and the runner says so once.
+
+The token stops working when the job ends. A new job in the same warm container starts a new
+vibecast with a new token. A thread's worker does not use it: it has the token of its wake-grant.
+
 ## Installation mode (self-hosted platforms)
 
 On a box where `install.sh` has installed the whole Agentics platform, the environment carries an

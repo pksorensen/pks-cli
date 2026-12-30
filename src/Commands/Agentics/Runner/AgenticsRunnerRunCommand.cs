@@ -1557,6 +1557,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 // being silently stripped.
                 || (c is CodeStepCapability or ThreadTurnsCapability && capabilityOverride.Contains("alp_operator", StringComparer.OrdinalIgnoreCase))).ToList();
 
+        // Not the operator's choice: it only says how a job this runner starts gets its token.
+        if (caps.Contains("alp_operator") || caps.Contains(ChatSessionCapability) || caps.Contains(DevAgentSessionCapability))
+            caps.Add(PlatformJobToken.Capability);
+
         // mcp_task (customers/famai/docs/mcp-task-protocol.md): mcp-task:v1 + mcp-server:<name> only
         // while the host allowlist file exists and parses. Added AFTER the operator override on
         // purpose: creating that file IS the explicit opt-in, and a profile persisted before this
@@ -2039,7 +2043,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         _console.MarkupLine($"[cyan]Claiming job {job.Id}...[/]");
         var claimResp = await client.PostAsJsonAsync(
             $"{baseUrl}/runners/generate-jitconfig",
-            new { jobId = job.Id, name = registration.Name ?? "spawn-runner" },
+            new { jobId = job.Id, name = registration.Name ?? "spawn-runner", jobToken = true },
             ct);
 
         if (!claimResp.IsSuccessStatusCode)
@@ -2052,6 +2056,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
         var runId = ctx.RunId = claimData.GetProperty("runId").GetString()!;
         ctx.ClaimData = claimData;
+        ctx.PlatformToken = ReadPlatformToken(claimData);
         _jobNotes?.Claimed(job.Id, runId, job.AgentDef?.TaskId);
 
         // 2. Check for a warm container via Docker labels (survives pks-cli restarts).
@@ -2740,7 +2745,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // AGENTICS_SERVER/AGENTIC_SERVER, AGENTICS_PROJECT, AGENTICS_JOB_ID, PKS_TOKEN, AGENTICS_TOKEN,
         // AGENTICS_OWNER, AGENTICS_PROJECT_NAME, AGENTICS_BASE_URL -- one helper shared with
         // code_step jobs so the two environments cannot drift.
-        foreach (var line in BuildJobAgenticsExportLines(registration, job.Id, jobToken, agenticServerForContainer, operatorServerUrl, serverUri))
+        foreach (var line in BuildJobAgenticsExportLines(registration, job.Id, jobToken, container.PlatformToken, agenticServerForContainer, operatorServerUrl, serverUri))
             scriptLines.AppendLine(line);
         // operatorConfig.broadcast == "off" → VIBECAST_BROADCAST=off; nothing otherwise.
         foreach (var line in BuildBroadcastExportLines(job.AgentDef?.OperatorConfig))
@@ -3334,7 +3339,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         if (!string.IsNullOrWhiteSpace(agentUser))
         {
             var chownJobDir = await _spawnerService.ExecInContainerAsync(containerId,
-                $"chown -R \"$(id -u {agentUser}):$(id -g {agentUser})\" {vibecastHome}",
+                $"chown -R \"$(id -u {agentUser}):$(id -g {agentUser})\" {vibecastHome}" +
+                // start.sh holds the job's tokens; only the user that runs it needs it.
+                $" && chmod 700 {launchScript}",
                 timeoutSeconds: 30, user: "root");
             if (!chownJobDir.Success)
             {
@@ -5776,17 +5783,19 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
         // 1. Claim via generate-jitconfig
         string runId;
+        string agenticsToken;
         using (var claimSpan = _activitySource.StartActivity("runner.job.claim"))
         {
             _console.MarkupLine($"[cyan]InProcess: claiming job {job.Id}...[/]");
             var claimResponse = await client.PostAsJsonAsync(
                 $"{baseUrl}/runners/generate-jitconfig",
-                new { jobId = job.Id, name = "inprocess-runner" },
+                new { jobId = job.Id, name = "inprocess-runner", jobToken = true },
                 ct);
             claimResponse.EnsureSuccessStatusCode();
             var claimJson = await claimResponse.Content.ReadAsStringAsync(ct);
             var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
             runId = claimData.GetProperty("runId").GetString()!;
+            agenticsToken = ReadPlatformToken(claimData) ?? registration.Token;
             claimSpan?.SetTag("run_id", runId);
             claimSpan?.SetTag("job_id", job.Id);
         }
@@ -6243,7 +6252,12 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             if (!string.IsNullOrEmpty(openaiKeyInProc))
                 anthropicEnv += $" OPENAI_API_KEY='{openaiKeyInProc}'";
 
-            startPsi.ArgumentList.Add($"cd {jobWorkTree} && HOME={realHome} VIBECAST_HOME={vibecastHome} VIBECAST_BIN={vibecastBin} AGENTICS_SERVER={agenticServer} AGENTIC_SERVER={agenticServer} AGENTICS_PROJECT={registration.Owner}/{registration.Project} AGENTICS_JOB_ID={job.Id} AGENTICS_TOKEN={ShellSingleQuote(registration.Token)} AGENTICS_OWNER='{registration.Owner}' AGENTICS_PROJECT_NAME='{registration.Project}' AGENTICS_BASE_URL='{agenticsBaseUrl}' AGENTICS_JOB_MODE=1{(endWithTurn ? " AGENTICS_END_WITH_TURN=1" : "")}{keyboardPinEnv}{initialPromptEnv}{appendPromptEnv}{stageGitEnv}{extraPluginsEnv}{traceparentEnv}{resumeEnv}{autoGitEnv}{autoApproveEnv}{disableBackgroundTasksEnv}{disable1mContextEnv}{modelEnv}{modelTierEnv}{effortEnv}{agentEnv}{broadcastEnv}{subagentSuffixEnv}{broadcastIdEnv}{chatSessionEnv}{allowedDirsEnv}{claudeConfigDirEnv}{otelEnv}{agenticsProxyEnv}{anthropicEnv} {vibecastBin}{vibecastLogRedirect}");
+            // The command carries the job's tokens, so it goes in a file that only this user can read
+            // and not in the arguments of tmux, which every process on the machine can see.
+            var launchFile = Path.Combine(vibecastHome, "launch.sh");
+            await WriteOwnerOnlyFileAsync(launchFile, BuildInProcessLaunchScript(
+                $"cd {jobWorkTree} && HOME={realHome} VIBECAST_HOME={vibecastHome} VIBECAST_BIN={vibecastBin} AGENTICS_SERVER={agenticServer} AGENTIC_SERVER={agenticServer} AGENTICS_PROJECT={registration.Owner}/{registration.Project} AGENTICS_JOB_ID={job.Id} AGENTICS_TOKEN={ShellSingleQuote(agenticsToken)} AGENTICS_OWNER='{registration.Owner}' AGENTICS_PROJECT_NAME='{registration.Project}' AGENTICS_BASE_URL='{agenticsBaseUrl}' AGENTICS_JOB_MODE=1{(endWithTurn ? " AGENTICS_END_WITH_TURN=1" : "")}{keyboardPinEnv}{initialPromptEnv}{appendPromptEnv}{stageGitEnv}{extraPluginsEnv}{traceparentEnv}{resumeEnv}{autoGitEnv}{autoApproveEnv}{disableBackgroundTasksEnv}{disable1mContextEnv}{modelEnv}{modelTierEnv}{effortEnv}{agentEnv}{broadcastEnv}{subagentSuffixEnv}{broadcastIdEnv}{chatSessionEnv}{allowedDirsEnv}{claudeConfigDirEnv}{otelEnv}{agenticsProxyEnv}{anthropicEnv} {vibecastBin}{vibecastLogRedirect}"), ct);
+            startPsi.ArgumentList.Add($"exec bash {ShellSingleQuote(launchFile)}");
 
             var startProc = Process.Start(startPsi);
             if (startProc != null)

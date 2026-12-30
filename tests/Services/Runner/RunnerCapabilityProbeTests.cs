@@ -242,4 +242,23 @@ public class RunnerCapabilityProbeTests
         caps.Should().Contain("git:push");
         caps.Should().Contain("git-distribute");
     }
+
+    [Theory]
+    [Trait("Category", "Core")]
+    [InlineData(true, false, null, true)]              // --inprocess
+    [InlineData(false, true, null, true)]
+    [InlineData(false, true, "alp_operator", true)]    // a profile saved before the capability existed
+    [InlineData(false, true, "chat-llm:v1", false)]    // the operator chose no jobs that start anything
+    [InlineData(false, false, null, false)]            // no docker, nothing is started for a job
+    public async Task ComputeCapabilitiesAsync_OffersJobTokens_WhenItStartsProcessesForJobs(
+        bool inProcess, bool docker, string? chosen, bool offered)
+    {
+        var probe = new Mock<IRunnerExecutionCapabilityProbe>();
+        probe.Setup(x => x.GetStatusAsync(It.IsAny<CancellationToken>())).ReturnsAsync(new RunnerExecutionCapabilityStatus(docker, "x"));
+
+        var caps = await CreateCommand(probe.Object).ComputeCapabilitiesAsync(
+            inProcess, "http://localhost:11434/v1", "gpt-5.5", CancellationToken.None, chosen is null ? null : [chosen]);
+
+        caps.Contains(PlatformJobToken.Capability).Should().Be(offered);
+    }
 }
