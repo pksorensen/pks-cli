@@ -140,15 +140,15 @@ public sealed class AgentChatProviderFactory
         var key = entry.ApiKey ?? Environment.GetEnvironmentVariable("AZURE_OPENAI_API_KEY");
         if (!string.IsNullOrWhiteSpace(key))
         {
-            return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new AzureKeyCredential(key));
+            return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new AzureKeyCredential(key), _httpClient);
         }
         // No API key — prefer the Foundry refresh-token flow if we have stored Foundry credentials,
         // otherwise fall back to DefaultAzureCredential (works for users with az login / managed identity).
         if (_foundryAuth is not null)
         {
-            return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new FoundryTokenCredential(_foundryAuth));
+            return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new FoundryTokenCredential(_foundryAuth), _httpClient);
         }
-        return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new global::Azure.Identity.DefaultAzureCredential());
+        return new AzureOpenAIChatProvider(new Uri(entry.Endpoint), new global::Azure.Identity.DefaultAzureCredential(), _httpClient);
     }
 
     private IChatProvider BuildAnthropic(ModelEntry entry)

@@ -1,4 +1,6 @@
 using System.ClientModel;
+using System.ClientModel.Primitives;
+using System.Collections.Concurrent;
 using System.Runtime.CompilerServices;
 using System.Text;
 using Azure;
@@ -11,17 +13,34 @@ namespace PKS.Infrastructure.Services.Agent.Chat;
 
 public sealed class AzureOpenAIChatProvider : IChatProvider
 {
+    private const string CognitiveScope = "https://cognitiveservices.azure.com/.default";
+
+    // Deployments that have refused tools in Chat Completions. Static: a provider lives for one request.
+    private static readonly ConcurrentDictionary<string, bool> ToolsNeedResponses = new(StringComparer.OrdinalIgnoreCase);
+
     private readonly AzureOpenAIClient _client;
+    private readonly Uri _endpoint;
+    private readonly HttpClient _http;
+    private readonly Func<CancellationToken, ValueTask<(string Name, string Value)>> _authHeader;
 
-    public AzureOpenAIChatProvider(Uri endpoint, AzureKeyCredential credential)
+    public AzureOpenAIChatProvider(Uri endpoint, AzureKeyCredential credential, HttpClient http)
     {
-        _client = new AzureOpenAIClient(endpoint, credential);
+        _endpoint = endpoint;
+        _http = http;
+        _client = new AzureOpenAIClient(endpoint, credential, Options(http));
+        _authHeader = _ => new(("api-key", credential.Key));
     }
 
-    public AzureOpenAIChatProvider(Uri endpoint, global::Azure.Core.TokenCredential credential)
+    public AzureOpenAIChatProvider(Uri endpoint, global::Azure.Core.TokenCredential credential, HttpClient http)
     {
-        _client = new AzureOpenAIClient(endpoint, credential);
+        _endpoint = endpoint;
+        _http = http;
+        _client = new AzureOpenAIClient(endpoint, credential, Options(http));
+        _authHeader = async ct =>
+            ("Authorization", "Bearer " + (await credential.GetTokenAsync(new([CognitiveScope]), ct).ConfigureAwait(false)).Token);
     }
+
+    private static AzureOpenAIClientOptions Options(HttpClient http) => new() { Transport = new HttpClientPipelineTransport(http) };
 
     public string ProviderId => "azure-openai";
 
@@ -30,6 +49,13 @@ public sealed class AzureOpenAIChatProvider : IChatProvider
         string modelId,
         [EnumeratorCancellation] CancellationToken cancellationToken)
     {
+        var deployment = $"{_endpoint}|{modelId}";
+        if (request.Tools.Count > 0 && ToolsNeedResponses.ContainsKey(deployment))
+        {
+            await foreach (var e in StreamResponsesAsync(request, modelId, cancellationToken).ConfigureAwait(false)) yield return e;
+            yield break;
+        }
+
         var chatClient = _client.GetChatClient(modelId);
 
         var messages = ConvertMessages(request.Messages, request.SystemPrompt);
@@ -50,8 +76,31 @@ public sealed class AzureOpenAIChatProvider : IChatProvider
 
         var pending = new Dictionary<int, (string Id, string Name, StringBuilder ArgsJson)>();
 
-        await foreach (var update in chatClient.CompleteChatStreamingAsync(messages, options, cancellationToken).ConfigureAwait(false))
+        // The newest GPT models refuse tools here as long as they reason ("Function tools with
+        // reasoning_effort are not supported"), and some of them cannot stop reasoning. The refusal
+        // comes before the first token, so the turn goes over the Responses API instead.
+        await using var updates = chatClient.CompleteChatStreamingAsync(messages, options, cancellationToken).GetAsyncEnumerator(cancellationToken);
+        var more = false;
+        var refused = false;
+        try
         {
+            more = await updates.MoveNextAsync().ConfigureAwait(false);
+        }
+        catch (ClientResultException ex) when (request.Tools.Count > 0 && RefusesToolsWithReasoning(ex))
+        {
+            refused = true;
+        }
+
+        if (refused)
+        {
+            ToolsNeedResponses[deployment] = true;
+            await foreach (var e in StreamResponsesAsync(request, modelId, cancellationToken).ConfigureAwait(false)) yield return e;
+            yield break;
+        }
+
+        for (; more; more = await updates.MoveNextAsync().ConfigureAwait(false))
+        {
+            var update = updates.Current;
             if (update.ContentUpdate != null)
             {
                 foreach (var part in update.ContentUpdate)
@@ -114,6 +163,18 @@ public sealed class AzureOpenAIChatProvider : IChatProvider
             }
         }
     }
+
+    private async IAsyncEnumerable<ChatStreamEvent> StreamResponsesAsync(
+        ChatRequest request, string modelId, [EnumeratorCancellation] CancellationToken ct)
+    {
+        var auth = await _authHeader(ct).ConfigureAwait(false);
+        await foreach (var e in FoundryResponsesChat.StreamAsync(_http, _endpoint, auth, request, modelId, ct).ConfigureAwait(false))
+            yield return e;
+    }
+
+    private static bool RefusesToolsWithReasoning(ClientResultException ex) =>
+        ex.Status == 400
+        && (ex.GetRawResponse()?.Content.ToString() ?? ex.Message).Contains("reasoning_effort", StringComparison.Ordinal);
 
     private static NeutralChat.ChatFinishReason MapFinishReason(OpenAI.Chat.ChatFinishReason reason) => reason switch
     {
