@@ -24,6 +24,15 @@ quit_if_stopped() {
     exit 130
 }
 
+# ask <question>: the answer is in $answer. While bash waits in 'read' the trap above would only take
+# effect after Enter, so here Ctrl+C ends the script itself.
+ask() {
+    trap 'say "" "" "Du stoppede, før alt var klar."; exit 130' INT
+    answer=
+    IFS= read -r -p "$1 " answer
+    trap 'stopped=1' INT
+}
+
 # Nearly every pks call goes through here: fd 8 is the "already running" lock, and a process that
 # outlives this script must not keep holding it.
 run_pks() { pks --no-logo "$@" 8>&-; }
@@ -63,16 +72,27 @@ start_docker() {
         '' 'De sidste linjer fra Docker:' "$(tail -n 8 /var/log/dockerd.log 2>/dev/null)"
 }
 
+# pks asks this itself, in English, the first time it runs. Same content as DisplayWarningAsync in
+# FirstTimeWarningService.cs, and the same key as it saves, so that it does not ask again.
 accept_terms() {
-    step 'Først en advarsel på engelsk'
-    say 'Agentics Runner bruger et program, der hedder pks. Det viser nu en advarsel på engelsk.' \
-        'Den siger, at pks bruger AI, at AI kan lave fejl, og at du selv skal gennemgå resultatet.' \
-        'Accepterer du, så skriv y (ikke j), og tryk Enter. Trykker du kun Enter, svarer du nej.' ''
-    # Without --no-logo: that option also hides the question.
-    pks --version 8>&-
-    quit_if_stopped
-    terms_accepted || fail 'Du accepterede ikke advarslen, så Agentics Runner kan ikke starte.' \
-        'Indsæt den samme kommando igen, hvis du fortryder.'
+    step 'Læs dette, før du går videre'
+    say 'Agentics Runner bruger programmet pks. Det bruger AI og laver kode af sig selv.' \
+        'Intet menneske har kontrolleret koden. AI kan lave fejl, og du bruger det på eget ansvar.' \
+        'Gennemgå altid resultatet, før du bruger det.' \
+        'Finder du fejl i programmet, kan du skrive det på https://github.com/pksorensen/pks-cli' ''
+    ask 'Accepterer du det? Skriv j for ja eller n for nej, og tryk Enter:'
+    case ${answer,,} in
+        j|ja|y|yes) ;;
+        *) fail 'Du accepterede ikke, så Agentics Runner kan ikke starte.' 'Start den igen, hvis du fortryder.' ;;
+    esac
+    mkdir -p "${settings%/*}"
+    local new=$settings.new
+    (
+        umask 077
+        if [ -s "$settings" ]; then cat "$settings"; else echo '{}'; fi |
+            jq '."cli.first-time-warning-acknowledged" = "true"' >"$new"
+    ) && mv "$new" "$settings"
+    terms_accepted || fail 'Dit svar kunne ikke gemmes, så Agentics Runner kan ikke starte.' "Filen er $settings."
 }
 
 agentics_login() {
@@ -101,12 +121,18 @@ claude_login() {
         'Hold Ctrl nede, og klik på linket. Eller kopiér linket til din browser.' \
         'Godkend i browseren, og kopiér den kode, du får.' \
         'Gå tilbage til dette vindue, højreklik i vinduet for at sætte koden ind, og tryk Enter.' ''
-    # Exits 0 only when the login works.
-    run_pks agentics runner claude-login --local --project "$project"
-    local rc=$?
-    quit_if_stopped
-    [ $rc -eq 0 ] || fail 'Du blev ikke logget ind på Claude.' \
-        'Indsæt den samme kommando igen, når du vil prøve igen. Du skal bruge et Claude-abonnement og internet.'
+    local try
+    for try in 1 2 3; do
+        # Exits 0 only when the login works.
+        run_pks agentics runner claude-login --local --project "$project" && return
+        quit_if_stopped
+        [ $try -lt 3 ] || break
+        say '' 'Du blev ikke logget ind på Claude. Måske kom hele koden ikke med.'
+        ask 'Tryk Enter for at prøve igen med et nyt link. Det kan tage nogle minutter, før det kommer. Tryk Ctrl+C for at stoppe.'
+    done
+    fail 'Du blev ikke logget ind på Claude.' \
+        'Tjek, at du kan logge ind på claude.ai i din browser, og at du har et Claude-abonnement.' \
+        'Start derefter Agentics Runner igen.'
 }
 
 # --no-prompt: without it the first start opens an English menu of capabilities.
@@ -132,7 +158,8 @@ start() {
     say 'Opgaver i kø går i gang nu og bruger dit Claude-abonnement.' \
         'Nogle samlebånd beder om et nyt Claude-login til hver opgave. Så kommer linket her i vinduet og på agentics.dk.' \
         'Lad vinduet være åbent, og lad ikke computeren gå i dvale.' \
-        'Tryk Ctrl+C for at stoppe.' ''
+        'Tryk Ctrl+C for at stoppe.' \
+        'Nu kommer der nogle linjer på engelsk. Bagefter kan der være stille, indtil der kommer en opgave.' ''
     run_runner
     rc=$?
     if [ $rc -eq 77 ] && [ -z "$stopped" ]; then
@@ -154,7 +181,8 @@ start() {
         if [ $rc -ne 0 ] && [ -z "$stopped" ] && ! registered; then
             rm -f "$login"
             fail "Agentics Runner kunne ikke oprettes til $project." \
-                'Tjek, at projektet findes. Indsæt den samme kommando igen, og log ind med den konto, der ejer projektet.'
+                'Tjek, at projektet findes, og at din konto har adgang til det.' \
+                'Start derefter Agentics Runner igen, og log ind med en konto, der har adgang.'
         fi
     fi
     [ $rc -eq 0 ] || [ -n "$stopped" ] || fail 'Agentics Runner stoppede på grund af en fejl.' 'Læs linjerne ovenfor.'

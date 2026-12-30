@@ -46,8 +46,6 @@ d=/root/.pks-cli; mkdir -p $d
 [ "$1" = --no-logo ] && shift
 echo "$*" >> /root/calls
 case "$*" in
-    --version) read -rp 'accept these terms? [y/n] (n): ' a; [ "$a" = y ] || exit 1
-        echo '{"cli.first-time-warning-acknowledged":"true"}' > $d/settings.json ;;
     'agentics init --no-browser') echo LINK; [ ! -e /root/hang ] || sleep 600; echo '{}' > $d/agentics-auth.json ;;
     *'claude-login'*'--check') [ -e /root/claude ] ;;
     *'claude-login'*) read -rp 'Paste code: ' c; [ "$c" = good ] && touch /root/claude ;;
@@ -63,20 +61,36 @@ for bad in '' demo 'demo/side;id' 'demo/../x' '-a/b' 'a/b/c' 'demo/$(id)'; do
     check "afviser projektet \"$bad\"" '! docker exec "$name" /usr/bin/env -i /usr/local/bin/agentics-runner start "$bad" >/dev/null 2>&1 && [ -z "$(calls)" ]'
 done
 
+sh_ 'mkdir -p /root/.pks-cli; echo "{\"other\":\"kept\"}" > /root/.pks-cli/settings.json'
+Q='Accepterer du det'
 open a demo/side
-wait_for a 'accept these terms' || failed=1
-check "advarslen forklares på dansk først" 'screen a | grep -q "skriv y (ikke j)"'
-keys a 'n Enter'
-check "nej til advarslen stopper" 'wait_for a EXIT=1 && screen a | grep -q "accepterede ikke"'
-calls >/dev/null
+check "advarslen er på dansk" 'wait_for a "$Q" && screen a | grep -q "AI kan lave fejl"'
+keys a C-c
+check "Ctrl+C ved spørgsmålet virker uden Enter" 'wait_for a EXIT=130 10'
+for no in n '' nix; do
+    open a demo/side; wait_for a "$Q"; keys a "$no Enter"
+    check "\"$no\" er ikke et ja" 'wait_for a EXIT=1 && screen a | grep -q "accepterede ikke" && ! sh_ "grep -q acknowledged /root/.pks-cli/settings.json"'
+done
+check "pks er ikke spurgt om noget endnu" '[ -z "$(calls)" ]'
 
-open a demo/side; wait_for a 'accept these terms' && keys a 'y Enter'
+open a demo/side; wait_for a "$Q" && keys a 'j Enter'
 wait_for a 'Paste code' && keys a 'bad Enter'
-check "mislykket Claude-login forklares" 'wait_for a EXIT=1 && screen a | grep -q "ikke logget ind på Claude"'
+check "forkert kode: prøv igen" 'wait_for a "prøve igen med et nyt link"'
+check "andre indstillinger er bevaret, og kun root kan læse dem" 'sh_ "grep -q kept /root/.pks-cli/settings.json" && [ "$(sh_ "stat -c %a /root/.pks-cli/settings.json")" = 600 ]'
+check "den rigtige pks spørger ikke igen" 'sh_ "timeout 60 pks.real --version </dev/null 2>&1" | grep -qv "accept these terms" && ! sh_ "timeout 60 pks.real --version </dev/null 2>&1" | grep -qi "disclaimer"'
+keys a C-c
+check "Ctrl+C mellem to forsøg virker" 'wait_for a EXIT=130 10'
+open a demo/side
+for n in 1 2 3; do
+    for _ in $(seq 30); do [ "$(screen a | grep -c "Paste code")" -ge $n ] && break; sleep 0.5; done
+    keys a 'bad Enter'
+    [ $n = 3 ] || { for _ in $(seq 30); do [ "$(screen a | grep -c "prøve igen med et nyt link")" -ge $n ] && break; sleep 0.5; done; keys a Enter; }
+done
+check "tre forkerte koder forklares" 'wait_for a EXIT=1 && screen a | grep -q "claude.ai i din browser"'
 calls >/dev/null
 
 open a demo/side; wait_for a 'Paste code' && keys a 'good Enter'
-check "tredje forsøg når frem til runneren" 'wait_for a POLLING'
+check "så når den frem til runneren" 'wait_for a POLLING'
 check "og springer det færdige over" '[ "$(calls)" = "agentics runner claude-login --local --project demo/side --check|agentics runner claude-login --local --project demo/side|agentics runner run --project demo/side --no-prompt" ]'
 open b DEMO/side
 check "samme projekt i to vinduer afvises" 'wait_for b EXIT=1 && screen b | grep -q "allerede i et andet vindue"'
