@@ -2213,6 +2213,11 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
         Action<string>? onChunk = null)
     {
         var buffer = new byte[4096];
+        // One decoder per stream: a read can end in the middle of a multi-byte UTF-8 character
+        // (æ, ø, å, emoji), and decoding each read on its own turns both halves into U+FFFD.
+        // A Decoder keeps the trailing bytes until the next read completes the character.
+        var stdoutDecoder = Encoding.UTF8.GetDecoder();
+        var stderrDecoder = Encoding.UTF8.GetDecoder();
 
         while (!cancellationToken.IsCancellationRequested)
         {
@@ -2225,20 +2230,37 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
 
             if (result.Count > 0)
             {
-                var text = Encoding.UTF8.GetString(buffer, 0, result.Count);
-
                 if (result.Target == MultiplexedStream.TargetStream.StandardOut)
                 {
+                    var text = DecodeChunk(stdoutDecoder, buffer, result.Count, flush: false);
                     outputBuilder.Append(text);
-                    onChunk?.Invoke(text);
+                    if (text.Length > 0) onChunk?.Invoke(text);
                 }
                 else if (result.Target == MultiplexedStream.TargetStream.StandardError)
                 {
+                    var text = DecodeChunk(stderrDecoder, buffer, result.Count, flush: false);
                     errorBuilder.Append(text);
-                    onChunk?.Invoke(text);
+                    if (text.Length > 0) onChunk?.Invoke(text);
                 }
             }
         }
+
+        // Whatever is still held is an incomplete character at the very end of the output.
+        var outTail = DecodeChunk(stdoutDecoder, buffer, 0, flush: true);
+        if (outTail.Length > 0) { outputBuilder.Append(outTail); onChunk?.Invoke(outTail); }
+        var errTail = DecodeChunk(stderrDecoder, buffer, 0, flush: true);
+        if (errTail.Length > 0) { errorBuilder.Append(errTail); onChunk?.Invoke(errTail); }
+    }
+
+    /// <summary>
+    /// Decodes one read with a stateful decoder, so a UTF-8 character split across two reads
+    /// comes out whole. <paramref name="flush"/> releases any bytes still held.
+    /// </summary>
+    internal static string DecodeChunk(Decoder decoder, byte[] bytes, int count, bool flush)
+    {
+        var chars = new char[decoder.GetCharCount(bytes, 0, count, flush)];
+        var n = decoder.GetChars(bytes, 0, count, chars, 0, flush);
+        return new string(chars, 0, n);
     }
 
     /// <summary>
