@@ -55,6 +55,12 @@ public class AgenticsRunnerRegistration
     public string? Sponsor { get; set; }
 
     /// <summary>
+    /// How threads reach a project on GitHub, see <see cref="Runner.ThreadGitHubAccess"/>. Null until
+    /// somebody has chosen. Only <c>SetThreadGitHubAccessAsync</c> changes a saved one.
+    /// </summary>
+    public string? ThreadGitHubAccess { get; set; }
+
+    /// <summary>
     /// Operator-configured capability/chat-model/label overrides for this registration, set by
     /// <c>agentics runner start</c>'s interactive first-run configuration (or <c>--configure</c>).
     /// Null means "never configured" -- every field defaults to auto/probe-decides behavior, and

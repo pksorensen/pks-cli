@@ -18,7 +18,8 @@ public class AgenticsRunnerRegisterCommand(
     IGitHubAuthenticationService githubAuth,
     GitHubAuthConfig authConfig,
     IAgenticsAuthService agenticsAuth,
-    IAnsiConsole console) : Command<AgenticsRunnerRegisterCommand.Settings>
+    IAnsiConsole console,
+    GitHub.GitHubAppGuide? guide = null) : Command<AgenticsRunnerRegisterCommand.Settings>
 {
     private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
 
@@ -339,6 +340,12 @@ public class AgenticsRunnerRegisterCommand(
                 {
                     await VerifyRepoAccessAsync(gitUrl);
                 }
+
+                // Asked once: registering again keeps the choice that was made.
+                var saved = (await configService.ListRegistrationsAsync()).FirstOrDefault(r =>
+                    r.Owner.Equals(owner, StringComparison.OrdinalIgnoreCase) && r.Project.Equals(project, StringComparison.OrdinalIgnoreCase));
+                if (guide is not null && saved is { ThreadGitHubAccess: null } && string.IsNullOrWhiteSpace(saved.Sponsor))
+                    await guide.ChooseAsync(configService, saved, gitUrl);
             }
 
             return 0;

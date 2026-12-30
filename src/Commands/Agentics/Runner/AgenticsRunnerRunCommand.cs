@@ -104,6 +104,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     // See docs/adr/0002-runner-container-lifetime.md for the reasoning.
     private static readonly string _runnerInstanceId = Guid.NewGuid().ToString("N")[..16];
 
+    /// <summary>Which credential server a job's container is connected to: the jobs' own, or one of the two for threads.</summary>
+    internal const string GitAccessLabel = "pks.agentics.git-access";
+
     /// <summary>Claimed jobs that are not reported as ended yet. Null outside the daemon.</summary>
     private JobNotes? _jobNotes;
 
@@ -327,8 +330,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         PKS.Infrastructure.Services.Providers.IProviderApiKeyService? providerKeys = null,
         ILocalRunnerStore? localRunners = null,
         ILocalRunnerSupervisor? localSupervisor = null,
-        PKS.Infrastructure.Services.Agentics.IAgenticsAuthService? agenticsAuth = null)
+        PKS.Infrastructure.Services.Agentics.IAgenticsAuthService? agenticsAuth = null,
+        MachineGitHubApps? machineApps = null,
+        GitHub.GitHubAppGuide? appGuide = null)
     {
+        _machineApps = machineApps;
+        _appGuide = appGuide;
         _configService = configService ?? throw new ArgumentNullException(nameof(configService));
         _spawnerService = spawnerService ?? throw new ArgumentNullException(nameof(spawnerService));
         _httpClientFactory = httpClientFactory ?? throw new ArgumentNullException(nameof(httpClientFactory));
@@ -751,7 +758,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     appTokens: _githubAppTokens,
                     // Stations reach Jev through POST /typesafe/systemone on the socket; the
                     // key stays on this host and the allow-list decides which project may spend it.
-                    typeSafe: _typeSafe);
+                    typeSafe: _typeSafe)
+                {
+                    RefuseGitHubWithoutJobToken = MayHaveThreadsWithoutTheLogin(registration, requiresGitHub, projectGitUrl),
+                };
                 await credentialServer.StartAsync();
 
                 if (settings.Verbose)
@@ -799,11 +809,17 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     registration.Profile = await RunInteractiveConfigureAsync(
                         registration, settings, spawnCapabilityStatus, cts.Token);
                     await _configService.AddRegistrationAsync(registration);
+                    if (_appGuide != null && requiresGitHub && _githubAppTokens == null && (settings.Configure || registration.ThreadGitHubAccess == null)
+                        && RefuseThreads(registration, credentialServer != null, _jobTokens != null, MaxThreads(Environment.GetEnvironmentVariable(MaxThreadsVariable))) is null)
+                        await _appGuide.ChooseAsync(_configService, registration, projectGitUrl, cts.Token);
                 }
                 else if (settings.Configure && (settings.NoPrompt || !_console.Profile.Capabilities.Interactive))
                 {
                     _console.MarkupLine("[yellow]--configure requested but this console is non-interactive — using the persisted profile (or auto) instead.[/]");
                 }
+
+                if (credentialServer != null)
+                    await UseThreadGitHubChoiceAsync(registration, credentialServer, requiresGitHub, projectGitUrl, settings.Verbose, cts.Token);
 
                 var chatLlmBackendUrl = ResolveChatLlmBackendUrl(settings.ChatLlmBackendUrl);
                 var chatLlmBackendKey = ResolveChatLlmBackendKey(settings.ChatLlmBackendKey);
@@ -874,6 +890,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             }
             finally
             {
+                if (_threadGitHub != null)
+                    await _threadGitHub.DisposeAsync();
+                if (_hostedThreads != null)
+                    await _hostedThreads.DisposeAsync();
                 if (credentialServer != null)
                     await credentialServer.DisposeAsync();
             }
@@ -1429,7 +1449,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         bool inProcess, string? chatLlmBackendUrl, string chatLlmModelId, CancellationToken ct,
         List<string>? capabilityOverride = null,
         bool spawnEnabled = true,
-        string? mcpConfigPath = null)
+        string? mcpConfigPath = null,
+        bool threadsUseGitHubApp = false)
     {
         var caps = new List<string>();
 
@@ -1560,6 +1581,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // Not the operator's choice: it only says how a job this runner starts gets its token.
         if (caps.Any(c => c is "alp_operator" or CodeStepCapability or ThreadTurnsCapability or DevAgentSessionCapability or ChatSessionCapability))
             caps.Add(PlatformJobToken.Capability);
+
+        // Not the operator's choice here either. A profile saved earlier must not hide it.
+        if (threadsUseGitHubApp && caps.Contains(ThreadTurnsCapability))
+            caps.Add(ThreadGitHubAccess.AppCapability);
 
         // mcp_task (customers/famai/docs/mcp-task-protocol.md): mcp-task:v1 + mcp-server:<name> only
         // while the host allowlist file exists and parses. Added AFTER the operator override on
@@ -1765,7 +1790,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var capabilities = await ComputeCapabilitiesAsync(
             settings.InProcess, chatLlmBackendUrl, chatLlmModelId, ct, registration.Profile?.Capabilities,
             spawnEnabled: settings.InProcess || credentialServer != null,
-            mcpConfigPath: settings.McpConfig);
+            mcpConfigPath: settings.McpConfig,
+            threadsUseGitHubApp: ThreadsUseGitHubApp(credentialServer, registration));
         if (_lastLoggedCapabilities == null || !_lastLoggedCapabilities.SequenceEqual(capabilities))
         {
             _console.MarkupLine($"[dim]Runner capabilities: {string.Join(", ", capabilities)}[/]");
@@ -2059,6 +2085,28 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         ctx.PlatformToken = ReadPlatformToken(claimData);
         _jobNotes?.Claimed(job.Id, runId, job.AgentDef?.TaskId);
 
+        var jobsServer = credentialServer;
+        if (job.IsThreadTurn && HasNoGitHub(job))
+        {
+            credentialServer = _hostedThreads ?? credentialServer;
+            jobsServer.RegisterBoundJob(job.Id);
+        }
+        else if (job.IsThreadTurn)
+        {
+            var problem = _threadGitHub is null ? ThreadGitHubAccess.NoApp : await FindOwnAppProblemAsync(job.AgentDef!.Repository, ct);
+            if (RefuseThreadSource("external", credentialServer.ActsAsGitHubApp, registration, problem) is { } refused)
+            {
+                ctx.FailureMessage = refused;
+                return true;
+            }
+            if (_threadGitHub != null)
+            {
+                credentialServer = _threadGitHub;
+                // Wherever the turn's token is shown, it never gets the login the jobs use.
+                jobsServer.RegisterBoundJob(job.Id);
+            }
+        }
+
         // 2. Check for a warm container via Docker labels (survives pks-cli restarts).
         // Per ADR 0003 the fingerprint includes taskId, so each task gets its own dedicated
         // container. taskId may be empty for ad-hoc/legacy dispatches → falls back to project-scoped.
@@ -2069,8 +2117,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // A job bound to a hosted repository must never see a GitHub identity: register the
         // binding before anything can ask the socket, and resolve no token for its clone URL.
         // ForgetCredentials is set first so a failure below still drops the binding.
-        ctx.ForgetCredentials = () => credentialServer.ForgetJob(job.Id);
-        if (IsBoundJob(job)) credentialServer.RegisterBoundJob(job.Id);
+        ctx.ForgetCredentials = () =>
+        {
+            credentialServer.ForgetJob(job.Id);
+            jobsServer.ForgetJob(job.Id);
+        };
+        if (HasNoGitHub(job)) credentialServer.RegisterBoundJob(job.Id);
         var jobGitToken = await ResolveJobGitTokenAsync(job, credentialServer, ct);
         // Minted for every job, in both modes: the credential socket is only one of eight routes
         // behind it, and the other seven have been rejecting agentics jobs outright because no
@@ -2205,6 +2257,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             ["pks.agentics.fingerprint"] = fingerprint,
             ["pks.agentics.runner-instance"] = _runnerInstanceId,
         };
+        // A task can have both thread turns and ordinary jobs. When those have different git access,
+        // one never works in a container that was made for the other. The files are the same.
+        spawnOptions.IdLabels[GitAccessLabel] = credentialServer == jobsServer ? ThreadGitHubAccess.Shared
+            : credentialServer == _hostedThreads ? "hosted" : ThreadGitHubAccess.OwnApp;
+        string[] reusable = [.. spawnOptions.IdLabels
+            .Where(l => l.Key is "pks.agentics.fingerprint" or "pks.agentics.runner-instance" or GitAccessLabel).Select(l => $"{l.Key}={l.Value}")];
         if (!string.IsNullOrEmpty(taskId))
         {
             spawnOptions.IdLabels["pks.agentics.task"] = taskId;
@@ -2224,9 +2282,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // devcontainer CLI's own answer below, with a workspace-ownership fallback for warm reuse.
         string? agentUser = null;
         // Require BOTH fingerprint AND runner-instance to match — see ADR 0002.
-        var warmId = await FindContainerByLabelsAsync(
-            $"pks.agentics.fingerprint={fingerprint}",
-            $"pks.agentics.runner-instance={_runnerInstanceId}");
+        var warmId = await FindContainerByLabelsAsync(reusable);
         if (warmId != null)
         {
             _console.MarkupLine($"[green]Reusing warm container:[/] {warmId[..12]} (same runner instance, devcontainer unchanged)");
@@ -2313,9 +2369,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 // A spawn that failed in postCreateCommand still leaves a running container that
                 // carries the reuse labels. Left there, every retry would "reuse" it and die on the
                 // tools that were never installed — so a failed spawn never stays warm.
-                var halfBuilt = spawnResult.ContainerId ?? await FindContainerByLabelsAsync(
-                    $"pks.agentics.fingerprint={fingerprint}",
-                    $"pks.agentics.runner-instance={_runnerInstanceId}");
+                var halfBuilt = spawnResult.ContainerId ?? await FindContainerByLabelsAsync(reusable);
                 if (halfBuilt != null && await RemoveContainerByIdAsync(halfBuilt))
                     _console.MarkupLine($"[grey]Removed half-built container {halfBuilt[..Math.Min(12, halfBuilt.Length)]} so the next job builds afresh.[/]");
 
@@ -7933,13 +7987,13 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     /// </summary>
     private async Task<SecretValue> ResolveJobGitTokenAsync(RunnerJob job, GitCredentialServer credentialServer, CancellationToken ct)
     {
-        // Bound to a hosted repository: its URL carries that repository's own token, and the
-        // operator's (or an App's) GitHub token would only widen what the job can reach.
-        if (IsBoundJob(job)) return SecretValue.None;
+        // Its URL carries the repository's own token, and the operator's (or an App's) GitHub token
+        // would only widen what the job can reach.
+        if (HasNoGitHub(job)) return SecretValue.None;
 
         var repository = job.AgentDef?.Repository;
 
-        if (_githubAppTokens != null && IsGitHubRepository(repository))
+        if (credentialServer.AppTokens is { } appTokens && IsGitHubRepository(repository))
         {
             var parsed = GitCredentialServer.ParseRepository(ExtractOwnerAndName(repository!));
             if (parsed == null)
@@ -7952,7 +8006,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             // Also serves the askpass path, which cannot name a repository itself.
             credentialServer.SetDefaultRepository(owner, name);
 
-            var token = await _githubAppTokens.GetInstallationTokenAsync(owner, name, ct);
+            var token = await appTokens.GetInstallationTokenAsync(owner, name, ct);
             return SecretValue.From(token.Token);
         }
 
@@ -7969,6 +8023,10 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     private static bool IsBoundJob(RunnerJob job) =>
         !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.RepoId) ||
         !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.Name);
+
+    /// <summary>A job that is never given a GitHub identity: a bound one, and a thread whose code is elsewhere.</summary>
+    private static bool HasNoGitHub(RunnerJob job) =>
+        IsBoundJob(job) || (job.IsThreadTurn && !IsGitHubRepository(job.AgentDef?.Repository));
 
     /// <summary>True for "owner/name" and for any https URL on github.com.</summary>
     private static bool IsGitHubRepository(string? repository)

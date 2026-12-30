@@ -32,6 +32,9 @@ public sealed class ThreadContainerTests : IDisposable
         public int Made, Equipped;
         public bool Broken;
         public string Folder => "/workspaces/one";
+        /// <summary>A folder on this machine, mounted in the containers that are made from now on.</summary>
+        public string? Credentials;
+        public string? CredentialFolder(ThreadRepository repository) => Path.GetFileName(Credentials);
 
         public async Task<(string ContainerId, string? User)> CreateAsync(
             string threadId, ThreadRepository repository, Dictionary<string, string> labels, string? jobToken, Action<string> log)
@@ -40,7 +43,8 @@ public sealed class ThreadContainerTests : IDisposable
             if (Broken) throw new InvalidOperationException("the build failed");
             var arguments = labels.SelectMany(l => new[] { "--label", $"{l.Key}={l.Value}" });
             await Docker(["volume", "create", .. arguments, ThreadVolumes.NameFor(threadId)]);
-            var id = (await Docker(["run", "-d", .. arguments, "-v", $"{ThreadVolumes.NameFor(threadId)}:/workspaces", "alpine:3", "sh", "-c",
+            var id = (await Docker(["run", "-d", .. arguments, "-v", $"{ThreadVolumes.NameFor(threadId)}:/workspaces",
+                .. Credentials is null ? [] : new[] { "-v", $"{Credentials}:/var/run/pks-creds" }, "alpine:3", "sh", "-c",
                 """
                 adduser -D agent; mkdir -p /workspaces/one; chown agent /workspaces/one
                 for t in tmux git claude; do printf '#!/bin/sh\n' >/usr/local/bin/$t; chmod +x /usr/local/bin/$t; done
@@ -211,6 +215,41 @@ public sealed class ThreadContainerTests : IDisposable
             await Task.Delay(200);
         }
         _platform.Find("job1").Result.Should().BeNull();
+    }
+
+    [Fact]
+    public async Task A_thread_whose_git_access_changed_gets_a_new_container_with_the_same_files()
+    {
+        if (!Available) return;
+        var folders = new[] { "a", "b" }.Select(n => Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"pks-credentials-{_threadId[^8..]}{n}")).FullName).ToArray();
+        try
+        {
+            _setup.Credentials = folders[0];
+            var lane = Start();
+            Queue(1);
+            await Working(lane, 1);
+            await Inside("echo mine >/workspaces/one/unsaved");
+            var first = await ContainerId();
+            await Finish(1, 0);
+            await Ended(lane, 1);
+
+            _setup.Credentials = folders[1];
+            Queue(2);
+            await Working(lane, 2);
+            (await ContainerId()).Should().NotBe(first);
+            (await Inside("cat /workspaces/one/unsaved")).Should().Be("mine");
+            var second = await ContainerId();
+            await Finish(2, 0);
+            await Ended(lane, 2);
+
+            Queue(3);
+            await Working(lane, 3);
+            (await ContainerId()).Should().Be(second);
+        }
+        finally
+        {
+            foreach (var folder in folders) Directory.Delete(folder);
+        }
     }
 
     [Fact]

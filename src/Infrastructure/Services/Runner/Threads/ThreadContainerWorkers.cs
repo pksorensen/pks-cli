@@ -41,6 +41,10 @@ public interface IThreadContainerSetup
     string? Admit(string jobId, ThreadRepository repository);
     void Dismiss(string jobId);
 
+    /// <summary>The name of the folder on this machine a container for this repository gets its git
+    /// access from, or null when it does not matter.</summary>
+    string? CredentialFolder(ThreadRepository repository) => null;
+
     /// <summary>Puts the git helper with this job's token, and the folder's trust, in the container.</summary>
     Task EquipAsync(string containerId, string user, string? jobToken);
 
@@ -170,6 +174,14 @@ public sealed class ThreadContainerWorkers(
         var jobToken = setup.Admit(jobId, repository);
         _places.TryGetValue(threadId, out var known);
         var (containerId, user) = (await FindAsync(threadId), known?.User);
+        if (containerId is not null && await IsConnectedElsewhereAsync(containerId, setup.CredentialFolder(repository)))
+        {
+            // What it is connected to was decided when it was made. The volume has the clone and the
+            // thread's own files, so only the container is made again.
+            log($"{threadId}: its git access has changed, so its container is made again");
+            await DockerAsync(["rm", "-f", containerId]);
+            containerId = null;
+        }
         if (containerId is null)
         {
             await _creating.WaitAsync();
@@ -220,6 +232,15 @@ public sealed class ThreadContainerWorkers(
         _places[threadId] = place;
         state.Save(place);
     }
+
+    private static async Task<bool> IsConnectedElsewhereAsync(string containerId, string? folder) =>
+        folder is not null && IsConnectedElsewhere(
+            await DockerAsync(["inspect", "--type", "container", "-f", "{{range .Mounts}}{{println .Source}}{{end}}", containerId]), folder);
+
+    /// <param name="sources">What is mounted in the container, one path on each line.</param>
+    internal static bool IsConnectedElsewhere(string sources, string folder) =>
+        sources.Split('\n', StringSplitOptions.RemoveEmptyEntries).Select(s => Path.GetFileName(s.Trim()))
+            .Any(name => name.StartsWith(GitCredentialServer.FolderPrefix, StringComparison.Ordinal) && name != folder);
 
     private async Task<string?> FindAsync(string threadId)
     {

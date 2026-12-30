@@ -51,7 +51,8 @@ public partial class AgenticsRunnerRunCommand
                 if (turns.IsFull || !(await _capabilityProbe.GetStatusAsync(ct)).DockerAvailable) return;
                 var capabilities = await ComputeCapabilitiesAsync(
                     inProcess: false, chatLlmBackendUrl, chatLlmModelId, ct, registration.Profile?.Capabilities,
-                    spawnEnabled: true, mcpConfigPath: settings.McpConfig);
+                    spawnEnabled: true, mcpConfigPath: settings.McpConfig,
+                    threadsUseGitHubApp: ThreadsUseGitHubApp(credentialServer, registration));
                 foreach (var job in await PollForJobsAsync(registration, capabilities, ct))
                 {
                     if (!job.IsThreadTurn || !turns.TryTake(job.Id, job.AgentDef?.TaskId)) continue;
@@ -127,7 +128,7 @@ public partial class AgenticsRunnerRunCommand
         using var http = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect = false, PooledConnectionLifetime = TimeSpan.FromMinutes(5) })
         { Timeout = Timeout.InfiniteTimeSpan };
 
-        var setup = new ThreadContainerSetup(this, registration, settings, credentialServer);
+        var setup = ThreadSetup(registration, settings, credentialServer);
         var policy = new ThreadLanePolicy
         {
             Name = Environment.MachineName,
@@ -138,9 +139,9 @@ public partial class AgenticsRunnerRunCommand
             AnyPerson = true,
             FoldersElsewhere = true,
         };
-        var lane = new ThreadLane(state, new ThreadLanePlatform(http), "", null, null, _ => Task.FromResult<string?>(null), log,
+        var lane = new ThreadLane(state, new ThreadLanePlatform(http) { UsesGitHubApp = ThreadsUseGitHubApp(credentialServer, registration) }, "", null, null, _ => Task.FromResult<string?>(null), log,
             runner: new ThreadRunner(registration, policy, new ThreadContainerWorkers(state, setup, log),
-                source => RefuseThreadSource(source, credentialServer.ActsAsGitHubApp))
+                source => RefuseThreadSource(source, credentialServer.ActsAsGitHubApp, registration, _ownAppProblem))
             {
                 WorkerServer = new UriBuilder(registration.Server) { Host = ResolveContainerServer(registration).HostForContainer }.Uri.GetLeftPart(UriPartial.Authority),
             });
@@ -148,20 +149,135 @@ public partial class AgenticsRunnerRunCommand
     }
 
     /// <summary>
-    /// A thread is long-lived and takes free-form input, so it only gets access to its own
-    /// repository. For one on GitHub that takes a GitHub App; the alternative is the token of the
-    /// person who runs the runner, which opens everything they can reach.
+    /// A runner that is set to its own GitHub App never lends its threads the login its jobs use,
+    /// so without the App it has no threads for a project on GitHub.
     /// </summary>
-    internal static string? RefuseThreadSource(string source, bool actsAsGitHubApp) => source switch
+    /// <param name="ownAppProblem">What is wrong with the App of its own, or null when it works.</param>
+    internal static string? RefuseThreadSource(
+        string source, bool actsAsGitHubApp, AgenticsRunnerRegistration registration, string? ownAppProblem = ThreadGitHubAccess.NoApp) => source switch
+        {
+            "hosted" => null,
+            "external" => actsAsGitHubApp || ownAppProblem is null || !ThreadGitHubAccess.IsOwnApp(registration)
+                ? null : ThreadGitHubAccess.Refusal(registration, ownAppProblem),
+            _ => "the project has no repository",
+        };
+
+    private readonly MachineGitHubApps? _machineApps;
+    private readonly GitHub.GitHubAppGuide? _appGuide;
+
+    /// <summary>
+    /// Answers threads with the runner owner's own App. A server beside the one the jobs use, so that
+    /// a thread is never connected to one that has the login. Null when threads share the login, and
+    /// when the whole runner is an App.
+    /// </summary>
+    internal GitCredentialServer? _threadGitHub;
+
+    /// <summary>
+    /// Answers threads whose repository is not on GitHub: that repository's token and never a GitHub
+    /// identity, also while they sleep. Their containers are the ones that are connected to it.
+    /// </summary>
+    internal GitCredentialServer? _hostedThreads;
+
+    /// <summary>
+    /// Whether the project can have threads that are not given the login its jobs use. Only one that is
+    /// known to be on GitHub, with threads that share the login, has none.
+    /// </summary>
+    internal static bool MayHaveThreadsWithoutTheLogin(AgenticsRunnerRegistration registration, bool requiresGitHub, string? gitUrl) =>
+        ThreadGitHubAccess.IsOwnApp(registration) || !requiresGitHub || !IsGitHubRepository(gitUrl);
+
+    /// <summary>Why the App of its own has no token for the project's repository, or null. Looked at again every minute.</summary>
+    private volatile string? _ownAppProblem = ThreadGitHubAccess.NoApp;
+
+    private static readonly TimeSpan OwnAppCheckInterval = TimeSpan.FromMinutes(1);
+
+    /// <summary>Follows the choice in <see cref="ThreadGitHubAccess"/>, which is final when the runner's setup is over.</summary>
+    internal async Task UseThreadGitHubChoiceAsync(
+        AgenticsRunnerRegistration registration, GitCredentialServer credentialServer, bool requiresGitHub, string? gitUrl, bool verbose, CancellationToken ct)
     {
-        "hosted" => null,
-        "external" => actsAsGitHubApp ? null : "the project's code is on GitHub, and this runner has no GitHub App for it",
-        _ => "the project has no repository",
-    };
+        var threads = RefuseThreads(registration, hasContainers: true, _jobTokens != null,
+            MaxThreads(Environment.GetEnvironmentVariable(MaxThreadsVariable))) is null;
+        var ownApp = !credentialServer.ActsAsGitHubApp && ThreadGitHubAccess.IsOwnApp(registration);
+        credentialServer.RefuseGitHubWithoutJobToken = MayHaveThreadsWithoutTheLogin(registration, requiresGitHub, gitUrl);
+        var logPath = CredentialLogPath();
+        _hostedThreads = new GitCredentialServer(_githubAuth, $"{registration.Id}-hosted", message => AppendCredentialLog(logPath, message),
+            _jobTokens, typeSafe: _typeSafe)
+        { NeverGitHub = true };
+        await _hostedThreads.StartAsync();
+        if (ownApp && threads && _machineApps != null)
+        {
+            _threadGitHub = new GitCredentialServer(_githubAuth, $"{registration.Id}-threads", message => AppendCredentialLog(logPath, message),
+                _jobTokens, appTokens: _machineApps, typeSafe: _typeSafe)
+            { EnforceEntitlement = true };
+            await _threadGitHub.StartAsync();
+            if (requiresGitHub)
+            {
+                _ownAppProblem = await FindOwnAppProblemAsync(gitUrl, ct);
+                _ = WatchOwnAppAsync(gitUrl, verbose, ct);
+            }
+        }
+        if (requiresGitHub && threads)
+            DisplayInfo(DescribeThreadGitHubAccess(credentialServer.ActsAsGitHubApp, registration, _ownAppProblem).EscapeMarkup());
+    }
+
+    /// <summary>Lets threads go on by themselves when somebody finishes the App, or gives it the repository.</summary>
+    private async Task WatchOwnAppAsync(string? gitUrl, bool verbose, CancellationToken ct)
+    {
+        while (!ct.IsCancellationRequested)
+        {
+            await Task.WhenAny(Task.Delay(OwnAppCheckInterval, ct));
+            try
+            {
+                var problem = await FindOwnAppProblemAsync(gitUrl, ct);
+                // No answer says nothing about the App.
+                if (problem == NoAnswer || problem == _ownAppProblem) continue;
+                _ownAppProblem = problem;
+                DisplayInfo((problem is null ? "The GitHub App works. Threads can start." : $"No threads: {problem}.").EscapeMarkup());
+            }
+            catch (Exception) when (ct.IsCancellationRequested) { }
+            catch (Exception ex)
+            {
+                if (verbose) DisplayInfo($"Could not look at the GitHub App: {ex.Message.EscapeMarkup()}");
+            }
+        }
+    }
+
+    private const string NoAnswer = "GitHub did not say whether it works. Try again in a few minutes";
+
+    /// <summary>Why this machine's App has no token for a repository, or null when it has one.</summary>
+    private async Task<string?> FindOwnAppProblemAsync(string? gitUrl, CancellationToken ct)
+    {
+        if (MachineGitHubApps.ParseRepository(gitUrl) is not { } repository)
+            return "the project's repository could not be read as owner/name";
+        try
+        {
+            return (await _machineApps!.CheckAsync(repository.Owner, repository.Repo, ct)).Problem;
+        }
+        catch (HttpRequestException)
+        {
+            return NoAnswer;
+        }
+    }
+
+    [SupportedOSPlatform("linux")]
+    internal IThreadContainerSetup ThreadSetup(AgenticsRunnerRegistration registration, Settings settings, GitCredentialServer credentials) =>
+        new ThreadContainerSetup(this, registration, settings, credentials, _threadGitHub ?? credentials, _hostedThreads ?? credentials);
+
+    /// <summary>Whether its threads are kept from the GitHub login its jobs use.</summary>
+    private static bool ThreadsUseGitHubApp(GitCredentialServer? credentials, AgenticsRunnerRegistration registration) =>
+        credentials?.ActsAsGitHubApp == true || ThreadGitHubAccess.IsOwnApp(registration);
+
+    /// <summary>What the runner says about its threads and GitHub when it starts.</summary>
+    internal static string DescribeThreadGitHubAccess(
+        bool actsAsGitHubApp, AgenticsRunnerRegistration registration, string? ownAppProblem = ThreadGitHubAccess.NoApp) =>
+        actsAsGitHubApp
+            ? "Threads act as this runner's GitHub App, with an hour-long token for the project's repository."
+            : ThreadGitHubAccess.IsOwnApp(registration)
+                ? ownAppProblem is null ? ThreadGitHubAccess.Explain(ownApp: true) : $"No threads for this project: {ThreadGitHubAccess.Refusal(registration, ownAppProblem)}."
+                : $"{ThreadGitHubAccess.Explain(ownApp: false)} To change it: pks agentics runner github-access {registration.Owner}/{registration.Project} --use {ThreadGitHubAccess.OwnApp}";
 
     [SupportedOSPlatform("linux")]
     private sealed class ThreadContainerSetup(
-        AgenticsRunnerRunCommand runner, AgenticsRunnerRegistration registration, Settings settings, GitCredentialServer credentials) : IThreadContainerSetup
+        AgenticsRunnerRunCommand runner, AgenticsRunnerRegistration registration, Settings settings, GitCredentialServer credentials, GitCredentialServer github, GitCredentialServer hosted) : IThreadContainerSetup
     {
         // Project scope whatever the project's setting says: a thread belongs to no task, and a
         // volume for the whole runner would show projects each other's conversations.
@@ -178,29 +294,48 @@ public partial class AgenticsRunnerRunCommand
 
         public string? Admit(string jobId, ThreadRepository repository)
         {
-            // A repository of our own: its token and no other. Bound, so that a request without a
-            // job token is not answered with the GitHub token of whoever runs this.
+            // A repository of our own: its token and no other. Said to the jobs' server too, because a
+            // thread that is awake in a container from before stays connected to that until it sleeps.
             if (!IsGitHubRepository(repository.Url))
             {
+                foreach (var server in new[] { credentials, hosted }.Distinct())
+                {
+                    server.RegisterBoundJob(jobId);
+                    server.RegisterJobRepositoryCredential(jobId, repository.PushUrl ?? repository.Url, repository.Token);
+                }
+            }
+            else if (!credentials.ActsAsGitHubApp && ThreadGitHubAccess.IsOwnApp(registration))
+            {
+                // A thread that was awake when the choice was made is still connected to the server
+                // with the login. Bound first, so that it is not answered with it either.
                 credentials.RegisterBoundJob(jobId);
-                credentials.RegisterJobRepositoryCredential(jobId, repository.PushUrl ?? repository.Url, repository.Token);
+                if (!github.ActsAsGitHubApp) throw new InvalidOperationException(ThreadGitHubAccess.Refusal(registration, ThreadGitHubAccess.NoApp));
             }
             return runner.MintJobToken(Job(jobId, repository), registration);
         }
 
-        public void Dismiss(string jobId) => credentials.ForgetJob(jobId);
+        public void Dismiss(string jobId)
+        {
+            hosted.ForgetJob(jobId, keepBinding: true);
+            credentials.ForgetJob(jobId, keepBinding: true);
+        }
+
+        private GitCredentialServer ServerFor(ThreadRepository repository) => IsGitHubRepository(repository.Url) ? github : hosted;
+
+        public string CredentialFolder(ThreadRepository repository) => Path.GetFileName(Path.GetDirectoryName(ServerFor(repository).SocketPath)!);
 
         public async Task<(string ContainerId, string? User)> CreateAsync(
             string threadId, ThreadRepository repository, Dictionary<string, string> labels, string? jobToken, Action<string> log)
         {
             var job = Job(threadId, repository);
-            var gitToken = IsGitHubRepository(repository.Url)
-                ? credentials.ActsAsGitHubApp
-                    ? await runner.ResolveJobGitTokenAsync(job, credentials, CancellationToken.None)
-                    : throw new InvalidOperationException("this runner has no GitHub App for the project's repository")
-                : SecretValue.None;
+            var gitToken = SecretValue.None;
+            if (IsGitHubRepository(repository.Url))
+            {
+                gitToken = await runner.ResolveJobGitTokenAsync(job, github, CancellationToken.None);
+                if (!gitToken.HasValue) throw new InvalidOperationException("this runner is not signed in to GitHub. Restart it on its machine to sign in");
+            }
 
-            var options = BuildSpawnOptions(job, credentials.SocketPath, registration, gitToken, jobToken);
+            var options = BuildSpawnOptions(job, ServerFor(repository).SocketPath, registration, gitToken, jobToken);
             options.VolumeName = ThreadVolumes.NameFor(threadId);
             options.VolumeLabels = labels;
             options.PersistentVolume = true;

@@ -31,4 +31,19 @@ public interface IAgenticsRunnerConfigurationService
     /// Gets a single registration by ID, or null if not found
     /// </summary>
     Task<AgenticsRunnerRegistration?> GetRegistrationAsync(string registrationId);
+
+    /// <summary>
+    /// Saves how the runner's threads reach GitHub (<see cref="ThreadGitHubAccess"/>). The only way to
+    /// change it: <see cref="AddRegistrationAsync"/> keeps what is saved, because a running runner
+    /// writes back a registration it read before the choice was made.
+    /// </summary>
+    async Task SetThreadGitHubAccessAsync(string owner, string project, string choice)
+    {
+        var configuration = await LoadAsync();
+        foreach (var registration in configuration.Registrations.Where(r =>
+                     string.Equals(r.Owner, owner, StringComparison.OrdinalIgnoreCase) &&
+                     string.Equals(r.Project, project, StringComparison.OrdinalIgnoreCase)))
+            registration.ThreadGitHubAccess = choice;
+        await SaveAsync(configuration);
+    }
 }

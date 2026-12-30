@@ -41,7 +41,7 @@ public class GitCredentialServer : IAsyncDisposable
     private readonly IRegistryConfigurationService? _registryConfig;
     private readonly ICertStore? _certStore;
     private readonly IExpoCredentialService? _expoCredentials;
-    private readonly IGitHubAppTokenService? _appTokens;
+    private readonly IRepositoryTokens? _appTokens;
     private readonly ITypeSafeCredentialService? _typeSafe;
     private WebApplication? _app;
 
@@ -71,6 +71,9 @@ public class GitCredentialServer : IAsyncDisposable
     /// </summary>
     private volatile Tuple<string, string>? _defaultRepository;
 
+    /// <summary>What the name of every server's socket folder starts with.</summary>
+    internal const string FolderPrefix = "pks-credentials-";
+
     public GitCredentialServer(
         IGitHubAuthenticationService githubAuth,
         string socketId,
@@ -80,12 +83,12 @@ public class GitCredentialServer : IAsyncDisposable
         IRegistryConfigurationService? registryConfig = null,
         ICertStore? certStore = null,
         IExpoCredentialService? expoCredentials = null,
-        IGitHubAppTokenService? appTokens = null,
+        IRepositoryTokens? appTokens = null,
         ITypeSafeCredentialService? typeSafe = null)
     {
         // Use a stable directory so we can bind-mount the directory (not the file).
         // Directory mounts survive socket file recreation across runner restarts.
-        _socketDir = Path.Combine(Path.GetTempPath(), $"pks-credentials-{socketId}");
+        _socketDir = Path.Combine(Path.GetTempPath(), FolderPrefix + socketId);
         _socketPath = Path.Combine(_socketDir, "creds.sock");
         _githubAuth = githubAuth;
         _onLog = onLog;
@@ -153,12 +156,23 @@ public class GitCredentialServer : IAsyncDisposable
         if (!string.IsNullOrWhiteSpace(jobId)) _boundJobs[jobId] = 0;
     }
 
+    /// <summary>
+    /// Only answers a GitHub request that shows a valid job token. Every job's container has one.
+    /// </summary>
+    public bool RefuseGitHubWithoutJobToken { get; set; }
+
+    /// <summary>
+    /// Never answers a GitHub request, whatever token it shows. For threads whose code is elsewhere.
+    /// </summary>
+    public bool NeverGitHub { get; init; }
+
     /// <summary>Forgets a finished job's repository token and its binding.</summary>
-    public void ForgetJob(string jobId)
+    /// <param name="keepBinding">Its container lives on, so the binding does too.</param>
+    public void ForgetJob(string jobId, bool keepBinding = false)
     {
         if (string.IsNullOrEmpty(jobId)) return;
         _jobRepositories.TryRemove(jobId, out _);
-        _boundJobs.TryRemove(jobId, out _);
+        if (!keepBinding) _boundJobs.TryRemove(jobId, out _);
     }
 
     internal static bool IsGitHubHost(string? host) =>
@@ -206,11 +220,25 @@ public class GitCredentialServer : IAsyncDisposable
                 statusCode: (int)HttpStatusCode.NotFound);
         }
 
+        if (NeverGitHub)
+        {
+            _onLog?.Invoke($"Credential refused (403) for {host}: these containers never get a GitHub identity");
+            return Results.Problem("This thread's repository is not on GitHub; the runner does not hand it a GitHub identity.",
+                statusCode: (int)HttpStatusCode.Forbidden);
+        }
+
         if (claims != null && _boundJobs.ContainsKey(claims.JobId))
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: job {claims.JobId} is bound to a hosted repository");
             return Results.Problem(
                 "This job's line is bound to a hosted repository; the runner does not hand it a GitHub identity.",
+                statusCode: (int)HttpStatusCode.Forbidden);
+        }
+
+        if (claims == null && RefuseGitHubWithoutJobToken)
+        {
+            _onLog?.Invoke($"Credential refused (403) for {host}: no valid job token");
+            return Results.Problem("This runner only answers a GitHub request that carries a valid job token.",
                 statusCode: (int)HttpStatusCode.Forbidden);
         }
 
@@ -234,6 +262,9 @@ public class GitCredentialServer : IAsyncDisposable
 
     /// <summary>True when this server issues GitHub App tokens rather than the operator's own.</summary>
     public bool ActsAsGitHubApp => _appTokens != null;
+
+    /// <summary>Where its App tokens come from. Null when it serves the operator's login.</summary>
+    internal IRepositoryTokens? AppTokens => _appTokens;
 
     public const string EnforceEntitlementVariable = "PKS_CREDENTIAL_ENFORCE_ENTITLEMENT";
 

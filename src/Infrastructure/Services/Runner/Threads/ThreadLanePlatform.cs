@@ -80,6 +80,9 @@ public sealed class ThreadLanePlatform(HttpClient http)
     /// has a runner, and the lane never takes station jobs.</summary>
     private static readonly string[] Labels = ["agent-threads"];
 
+    /// <summary>See <see cref="ThreadGitHubAccess.AppCapability"/>.</summary>
+    public bool UsesGitHubApp { get; init; }
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
@@ -119,7 +122,8 @@ public sealed class ThreadLanePlatform(HttpClient http)
     {
         var host = ThreadLaneNames.HostCapabilityPrefix + hostId;
         string[] capabilities =
-            [ThreadLaneNames.ThreadCapability, host, PlatformJobToken.Capability, .. agents.Select(a => ThreadLaneNames.AgentCapabilityPrefix + a)];
+            [ThreadLaneNames.ThreadCapability, host, PlatformJobToken.Capability, .. agents.Select(a => ThreadLaneNames.AgentCapabilityPrefix + a),
+                .. UsesGitHubApp ? [ThreadGitHubAccess.AppCapability] : Array.Empty<string>()];
 
         var body = await SendAsync(HttpMethod.Post, $"{Base(registration)}/runners/jobs", registration.Token, new { capabilities }, ct);
         if (Get(body, "jobs") is not { ValueKind: JsonValueKind.Array } jobs) return [];

@@ -16,6 +16,8 @@ over SSH.
 | `pks agentics runner register <owner/project> …` | Register one or several without starting. `start`/`run` auto-register a single `--project`, so this matters most when you want *several* projects served. |
 | `pks agentics runner unregister <owner/project> …` | Stop serving a project from this machine, and stop its runner. |
 | `pks agentics runner claude-login <target>` | Seed an SSH target's Claude credentials volume. |
+| `pks agentics runner github-access [owner/project]` | Show or change how threads reach GitHub: `--use shared` or `--use own-app`. See [Projects on GitHub](agentics-thread-lane.md#projects-on-github). |
+| `pks github app [owner/repo]` | Make this machine's GitHub App for an account, give it a repository, or show the Apps there are. See [Your own GitHub App](agentics-thread-lane.md#your-own-github-app). |
 | `pks agentics runner cleanup` | Remove devcontainers left by previous runner instances (ADR 0002). |
 
 `run` vs `start` is the same split as `aspire run` vs `aspire start`. It is deliberately not a

@@ -618,6 +618,12 @@ services.AddSingleton<IProjectIdentityService, ProjectIdentityService>();
 // Register GitHub Authentication service with HttpClient
 services.AddHttpClient<IGitHubAuthenticationService, GitHubAuthenticationService>();
 
+// The GitHub Apps whose keys are on this machine. It makes its own HttpClient on purpose.
+services.AddSingleton(sp => new PKS.Infrastructure.Services.Runner.MachineGitHubApps(
+    sp.GetRequiredService<PKS.Infrastructure.Services.Security.ISecretStore>(),
+    sp.GetRequiredService<PKS.Infrastructure.Services.Security.ISecretResolver>()));
+services.AddTransient<PKS.Commands.GitHub.GitHubAppGuide>();
+
 // Configure Microsoft Graph authentication
 services.AddSingleton<PKS.Infrastructure.Services.Models.MsGraphAuthConfig>();
 services.AddHttpClient<IMsGraphAuthenticationService, MsGraphAuthenticationService>();
@@ -942,6 +948,11 @@ app.Configure(config =>
                 .WithDescription("List this machine's runners and whether they are running")
                 .WithExample(new[] { "agentics", "runner", "list" });
 
+            runner.AddCommand<AgenticsRunnerGitHubAccessCommand>("github-access")
+                .WithDescription("Show or change how a runner's threads reach GitHub: the login its jobs use, or only a GitHub App of your own")
+                .WithExample(new[] { "agentics", "runner", "github-access" })
+                .WithExample(new[] { "agentics", "runner", "github-access", "myorg/myproject", "--use", "own-app" });
+
             runner.AddCommand<AgenticsRunnerCleanupCommand>("cleanup")
                 .WithDescription("Remove devcontainers and volumes left behind by finished jobs")
                 .WithExample(new[] { "agentics", "runner", "cleanup" })
@@ -1057,6 +1068,12 @@ app.Configure(config =>
             .WithDescription("Show GitHub authentication status and git:push capability")
             .WithExample(new[] { "github", "status" })
             .WithExample(new[] { "github", "status", "--verbose" });
+
+        github.AddCommand<PKS.Commands.GitHub.GitHubAppCommand>("app")
+            .WithDescription("Set up a private GitHub App of your own, whose key stays on this machine, or show the ones it has")
+            .WithExample(new[] { "github", "app" })
+            .WithExample(new[] { "github", "app", "owner/repo" })
+            .WithExample(new[] { "github", "app", "owner/repo", "--replace" });
 
         github.AddBranch<PKS.Commands.GitHub.GitHubSettings>("runner", runner =>
         {

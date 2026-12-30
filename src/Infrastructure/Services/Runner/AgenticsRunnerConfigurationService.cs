@@ -128,6 +128,7 @@ public class AgenticsRunnerConfigurationService : IAgenticsRunnerConfigurationSe
 
         if (idx >= 0)
         {
+            registration.ThreadGitHubAccess = config.Registrations[idx].ThreadGitHubAccess;
             config.Registrations[idx] = registration;
             _logger.LogInformation("Updated agentics runner registration {Id} for {Owner}/{Project}",
                 registration.Id, registration.Owner, registration.Project);

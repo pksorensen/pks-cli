@@ -282,7 +282,7 @@ public sealed class LoopbackAuthCodeLogin(HttpClient http) : ILoopbackAuthCodeLo
         return body.Length > 300 ? body[..300] : body;
     }
 
-    private static void TryOpenBrowser(string url)
+    internal static void TryOpenBrowser(string url)
     {
         try
         {

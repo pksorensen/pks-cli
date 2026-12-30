@@ -488,7 +488,12 @@ public sealed class AgenticsRunnerSshHandoffService : IAgenticsRunnerSshHandoffS
         var idx = config.Registrations.FindIndex(r =>
             string.Equals(r.Owner, owner, StringComparison.OrdinalIgnoreCase) &&
             string.Equals(r.Project, project, StringComparison.OrdinalIgnoreCase));
-        if (idx >= 0) config.Registrations[idx] = registration;
+        if (idx >= 0)
+        {
+            // Chosen on that machine, and not undone by handing the project to it again.
+            registration.ThreadGitHubAccess = config.Registrations[idx].ThreadGitHubAccess;
+            config.Registrations[idx] = registration;
+        }
         else config.Registrations.Add(registration);
         config.LastModified = DateTime.UtcNow;
 

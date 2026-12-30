@@ -54,7 +54,18 @@ public sealed class GitHubAppNotInstalledException : Exception
     public string InstallUrl { get; }
 }
 
-public interface IGitHubAppTokenService
+/// <summary>Makes a token that can write code and pull requests in one repository, and nothing else.</summary>
+public interface IRepositoryTokens
+{
+    /// <summary>
+    /// A token scoped to exactly one repository with contents+PR write, cached until shortly
+    /// before it expires. Throws <see cref="GitHubAppNotInstalledException"/> when the App is
+    /// not installed on that repo.
+    /// </summary>
+    Task<InstallationToken> GetInstallationTokenAsync(string owner, string repo, CancellationToken cancellationToken = default);
+}
+
+public interface IGitHubAppTokenService : IRepositoryTokens
 {
     /// <summary>The page a human visits to install the App. Printed, never fetched.</summary>
     string InstallUrl { get; }
@@ -65,13 +76,6 @@ public interface IGitHubAppTokenService
     /// other failure throws.
     /// </summary>
     Task<long?> FindInstallationIdAsync(string owner, string repo, CancellationToken cancellationToken = default);
-
-    /// <summary>
-    /// A token scoped to exactly one repository with contents+PR write, cached until shortly
-    /// before it expires. Throws <see cref="GitHubAppNotInstalledException"/> when the App is
-    /// not installed on that repo.
-    /// </summary>
-    Task<InstallationToken> GetInstallationTokenAsync(string owner, string repo, CancellationToken cancellationToken = default);
 }
 
 /// <summary>
@@ -304,7 +308,10 @@ public sealed class GitHubAppTokenService : IGitHubAppTokenService, IDisposable
 
         var body = await response.Content.ReadAsStringAsync(cancellationToken).ConfigureAwait(false);
         if (body.Length > 500) body = body[..500];
-        throw new InvalidOperationException($"Failed to {what}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}. {body}");
+        var message = $"Failed to {what}: HTTP {(int)response.StatusCode} {response.ReasonPhrase}. {body}";
+        throw (int)response.StatusCode is 401 or 403 or 404 or 422
+            ? new GitHubAppRefusedException(message, response.StatusCode)
+            : new InvalidOperationException(message);
     }
 
     private static string Base64UrlEncode(byte[] data) =>

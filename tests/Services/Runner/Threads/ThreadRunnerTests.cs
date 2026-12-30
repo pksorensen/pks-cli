@@ -66,6 +66,7 @@ public sealed class ThreadRunnerTests : IDisposable
             Project = "one",
             Server = _platform.Url,
             Token = _platform.Register("poul/one"),
+            ThreadGitHubAccess = PKS.Infrastructure.Services.Runner.ThreadGitHubAccess.OwnApp,
         };
         var policy = new ThreadLanePolicy
         {
@@ -77,7 +78,7 @@ public sealed class ThreadRunnerTests : IDisposable
             Workspaces = new() { ["project"] = new() { Folder = "/workspaces/one" } },
         };
         _lane = new ThreadLane(_state, new ThreadLanePlatform(new HttpClient()), "", null, null, _ => Task.FromResult<string?>(null),
-            _log.Add, () => _now, new ThreadRunner(registration, policy, _machine, s => AgenticsRunnerRunCommand.RefuseThreadSource(s, false)));
+            _log.Add, () => _now, new ThreadRunner(registration, policy, _machine, s => AgenticsRunnerRunCommand.RefuseThreadSource(s, false, registration)));
     }
 
     private void Queue(string id = "a") => _platform.QueueRaw(id, "poul/one", new JsonObject

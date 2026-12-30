@@ -46,10 +46,12 @@ public sealed class ThreadGuardTests
     }
 
     [Theory]
-    [InlineData("hosted", false, true)]
-    [InlineData("external", true, true)]
-    [InlineData("external", false, false)]
-    [InlineData("none", true, false)]
-    public void AThreadIsRefusedWhenItsCodeWouldTakeThePersonsOwnGitHubToken(string source, bool app, bool allowed) =>
-        (AgenticsRunnerRunCommand.RefuseThreadSource(source, app) is null).Should().Be(allowed);
+    [InlineData("hosted", false, "own-app", true)]
+    [InlineData("external", true, "own-app", true)]
+    [InlineData("external", false, null, true)]
+    [InlineData("external", false, "shared", true)]
+    [InlineData("external", false, "own-app", false)]
+    [InlineData("none", true, null, false)]
+    public void AThreadIsRefusedWhenOnlyAnAppMayBeUsedAndThereIsNone(string source, bool app, string? choice, bool allowed) =>
+        (AgenticsRunnerRunCommand.RefuseThreadSource(source, app, new() { ThreadGitHubAccess = choice }) is null).Should().Be(allowed);
 }
