@@ -87,14 +87,11 @@ A `code_step` job runs one command in the task's devcontainer, without an agent.
 A runner that starts processes for jobs reports `job-token:v1` and asks for a token when it claims
 (`"jobToken": true`). The platform answers with a token that is good for that job only, and
 everything the job starts gets it as `AGENTICS_TOKEN`. The runner keeps its registration token for
-its own calls: polling, claiming, reporting, the chat channel. A platform that does not know the
+its own calls: polling, claiming, reporting. A platform that does not know the
 request answers without one; jobs then get the runner's token as before, and the runner says so once.
 
-**Chat sessions are not covered yet.** The vibecast in a job that answers a chat opens the chat
-channel itself, and the channel takes only a runner's token. Such a job (`chat-session:v1`) does not
-ask for a token of its own: its container holds the runner's registration token, which is good for
-the whole project and does not stop working when the job ends. This can change once the platform
-lets a job's token open that job's own channel.
+A job that answers a chat (`chat-session:v1`) is no exception: the vibecast in it opens that job's own
+chat channel with the job's token.
 
 The token stops working when the job ends. A new job in the same warm container starts a new
 vibecast with a new token. A thread's worker does not use it: it has the token of its wake-grant.

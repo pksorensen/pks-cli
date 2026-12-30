@@ -250,7 +250,7 @@ public class RunnerCapabilityProbeTests
     [InlineData(false, true, "alp_operator", true)]    // a profile saved before the capability existed
     [InlineData(false, true, "code-step:v1", true)]
     [InlineData(false, true, "thread-turns:v1", true)]
-    [InlineData(false, true, "chat-session:v1", false)] // a chat keeps the runner's token
+    [InlineData(false, true, "chat-session:v1", true)]
     [InlineData(false, true, "chat-llm:v1", false)]    // the operator chose no jobs that start anything
     [InlineData(false, false, null, false)]            // no docker, nothing is started for a job
     public async Task ComputeCapabilitiesAsync_OffersJobTokens_WhenItStartsProcessesForJobs(

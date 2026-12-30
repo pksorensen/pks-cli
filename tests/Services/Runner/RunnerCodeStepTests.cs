@@ -783,13 +783,13 @@ public class RunnerCodeStepTests : IDisposable
 
     [Fact]
     [Trait("Category", "Core")]
-    public async Task AJobThatAnswersAChat_DoesNotAskForAToken_AndKeepsTheRunners()
+    public async Task AJobThatAnswersAChat_GetsItsOwnToken_LikeAnyOther()
     {
         var platform = new StepPlatform(PlainStep, "rnt_job_j1_ab", alsoNeeds: "chat-session:v1");
         var (script, _, _) = await RunStepOnAsync(platform);
 
-        platform.Claims.Should().ContainSingle().Which.Should().Contain("\"jobToken\":false");
-        script.Should().Contain("export AGENTICS_TOKEN='run'\\''tok'\n");
+        platform.Claims.Should().ContainSingle().Which.Should().Contain("\"jobToken\":true");
+        script.Should().Contain("export AGENTICS_TOKEN='rnt_job_j1_ab'\n");
     }
 
     [Fact]
