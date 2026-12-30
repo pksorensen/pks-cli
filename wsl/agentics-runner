@@ -76,8 +76,8 @@ start_docker() {
 # FirstTimeWarningService.cs, and the same key as it saves, so that it does not ask again.
 accept_terms() {
     step 'Læs dette, før du går videre'
-    say 'Agentics Runner bruger programmet pks. Det bruger AI og laver kode af sig selv.' \
-        'Intet menneske har kontrolleret koden. AI kan lave fejl, og du bruger det på eget ansvar.' \
+    say 'Agentics Runner bruger programmet pks. Det bruger AI til at skrive kode.' \
+        'Koden er ikke kontrolleret af mennesker. AI kan lave fejl, og du bruger det på eget ansvar.' \
         'Gennemgå altid resultatet, før du bruger det.' \
         'Finder du fejl i programmet, kan du skrive det på https://github.com/pksorensen/pks-cli' ''
     ask 'Accepterer du det? Skriv j for ja eller n for nej, og tryk Enter:'
