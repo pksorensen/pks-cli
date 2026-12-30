@@ -172,7 +172,8 @@ if (isDevcontainerJson) noLogo = true;
 var isAgentIdentity = commandArgs.Length >= 3
     && commandArgs[1].Equals("agentics", StringComparison.OrdinalIgnoreCase)
     && (commandArgs[2].Equals("agent", StringComparison.OrdinalIgnoreCase)
-        || commandArgs[2].Equals("fetch", StringComparison.OrdinalIgnoreCase));
+        || commandArgs[2].Equals("fetch", StringComparison.OrdinalIgnoreCase)
+        || commandArgs[2].Equals("projects", StringComparison.OrdinalIgnoreCase));
 if (isAgentIdentity) noLogo = true;
 
 // `pks ai …` prints contract-fixed lines, `export` lines (`ai env`) and `--json` documents that
@@ -902,6 +903,10 @@ app.Configure(config =>
             .WithDescription("Log in to agentics.dk via Keycloak device-code flow (one-time per machine)")
             .WithExample(new[] { "agentics", "init" })
             .WithExample(new[] { "agentics", "init", "--server", "agentics.dk" });
+
+        agentics.AddCommand<PKS.Commands.Agentics.AgenticsProjectsCommand>("projects")
+            .WithDescription("List your projects on agentics.dk, one owner/project per line")
+            .WithExample(new[] { "agentics", "projects" });
 
         agentics.AddBranch<AgenticsRunnerSettings>("runner", runner =>
         {

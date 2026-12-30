@@ -18,7 +18,7 @@ sh_() { X /bin/bash -c "export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/us
 check() { if eval "$2"; then echo "ok    $1"; else echo "FEJL  $1"; failed=1; fi; }
 screen() { sh_ "tmux capture-pane -p -J -S -200 -t $1"; }
 # open <tmux session> <project>: a real terminal, like the PowerShell window
-open() { sh_ "tmux kill-session -t $1 2>/dev/null; tmux new-session -d -s $1 -x 120 -y 50 'env -i TERM=xterm-256color /usr/local/bin/agentics-runner start $2; echo EXIT=\$?; sleep 600'"; }
+open() { sh_ "tmux kill-session -t $1 2>/dev/null; tmux new-session -d -s $1 -x 120 -y 50 'env -i TERM=xterm-256color /usr/local/bin/agentics-runner start ${2:-}; echo EXIT=\$?; sleep 600'"; }
 keys() { sh_ "tmux send-keys -t $1 $2"; }
 wait_for() { for _ in $(seq "${3:-60}"); do screen "$1" | grep -qF -- "$2" && return 0; sleep 1; done; echo "--- skærm $1, venter på: $2"; screen "$1" | grep -v '^ *$'; return 1; }
 calls() { sh_ 'cat /root/calls 2>/dev/null; rm -f /root/calls' | paste -sd'|'; }
@@ -47,6 +47,8 @@ d=/root/.pks-cli; mkdir -p $d
 echo "$*" >> /root/calls
 case "$*" in
     'agentics init --no-browser') echo LINK; [ ! -e /root/hang ] || sleep 600; echo '{}' > $d/agentics-auth.json ;;
+    'agentics projects') [ ! -e /root/expired ] || { rm /root/expired; exit 2; }
+        cat /root/projects ;;
     *'claude-login'*'--check') [ -e /root/claude ] ;;
     *'claude-login'*) read -rp 'Paste code: ' c; [ "$c" = good ] && touch /root/claude ;;
     *'runner run'*) [ ! -e /root/refuse ] || { echo refused; exit 1; }
@@ -119,9 +121,39 @@ sh_ 'rm /root/refuse; touch /root/hang'
 open a demo/side; wait_for a LINK && keys a C-c
 check "Ctrl+C under login" 'wait_for a EXIT=130 && screen a | grep -q "Du stoppede, før alt var klar"'
 
+echo "== Vælg projekt"
+sh_ 'printf "demo/vinter\tVinterklargøring\ndemo/side\tForårseftersyn\ndemo/kunder\tKunder\n" > /root/projects; rm -f /root/hang /root/.pks-cli/agentics-*'; calls >/dev/null
+open a
+check "uden projekt: login først, så listen" 'wait_for a "Projekt:" && screen a | grep -q "1  Forårseftersyn  (demo/side)" && [ "$(calls)" = "agentics init --no-browser|agentics projects" ]'
+keys a '9 Enter'
+check "forkert nummer" 'wait_for a "ikke på listen"'
+keys a 'findes-ikke Enter'
+check "ukendt navn" 'wait_for a "ikke et projekt med det navn"'
+keys a 'er Enter'
+check "flere hits giver en kort liste" 'wait_for a "2  Kunder"'
+keys a '1 Enter'
+check "nummeret vælger projektet" 'wait_for a POLLING && screen a | grep -q "Agentics Runner til demo/side"'
+keys a C-c; wait_for a EXIT=0
+sh_ 'touch /root/expired'; calls >/dev/null
+open a
+check "udløbet login: log ind igen, og husk sidste projekt" 'wait_for a "vælger du demo/side igen" && [ "$(calls)" = "agentics projects|agentics init --no-browser|agentics projects" ]'
+keys a Enter
+check "kun Enter vælger det sidste" 'wait_for a POLLING'
+keys a C-c; wait_for a EXIT=0
+open a; wait_for a 'Projekt:'; keys a "'https://agentics.dk/da/p/anna/delt/assembly-lines' Enter"
+check "adressen på et delt projekt virker" 'wait_for a "Agentics Runner til anna/delt"'
+keys a C-c; wait_for a EXIT=
+sh_ ': > /root/projects; rm -f /root/.pks-cli/agentics-last-project'
+open a
+check "ingen projekter forklares" 'wait_for a "Du har ingen projekter endnu"'
+sh_ 'printf "demo/ny\tNy side\n" > /root/projects'; keys a Enter
+check "og listen hentes igen" 'wait_for a "1  Ny side"'
+keys a C-c
+check "Ctrl+C ved listen" 'wait_for a EXIT=130 10'
+
 echo "== Fjern"
 fjern() { docker exec "$name" /usr/bin/env -i /usr/local/bin/agentics-runner fjern; }
-calls >/dev/null
+sh_ 'rm -f /root/.pks-cli/agentics-runners.json'; calls >/dev/null
 check "intet at fjerne" 'fjern | grep -q "ikke forbundet til et projekt" && [ -z "$(calls)" ]'
 sh_ 'echo "{\"registrations\":[{\"owner\":\"demo\",\"project\":\"side\"}]}" > /root/.pks-cli/agentics-runners.json; touch /root/offline'
 check "uden forbindelse: besked og exit 0" 'out=$(fjern) && grep -q "kunne ikke fjernes" <<<"$out"'
