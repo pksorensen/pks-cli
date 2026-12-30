@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.51.2](https://github.com/pksorensen/pks-cli/compare/v7.51.1...v7.51.2) (2026-12-30)
+
+
+### Bug Fixes
+
+* **runner:** hide a spawner-generated .devcontainer/ from AutoGit ([292229d](https://github.com/pksorensen/pks-cli/commit/292229d08bb62791867bd39a230bf985517138c4))
+
 ## [7.51.1](https://github.com/pksorensen/pks-cli/compare/v7.51.0...v7.51.1) (2026-12-30)
 
 
