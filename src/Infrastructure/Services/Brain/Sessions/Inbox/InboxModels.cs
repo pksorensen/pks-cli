@@ -117,3 +117,10 @@ public static class InboxJournalState
     /// Bytes may have reached the socket: from here on, never write again.
     public static bool PastFirstByte(string state) => state is not (Leased or "");
 }
+
+/// `inbox-holder.json`: which program holds `.inbox.lock`.
+public sealed class InboxHolder
+{
+    [JsonPropertyName("program")] public string Program { get; set; } = "";
+    [JsonPropertyName("pid")] public int Pid { get; set; }
+}

@@ -44,6 +44,7 @@ commit-plan   Group files by the session that produced them
 scan filepath Find sessions whose tool calls touched a path
 conversation  Export one session as readable markdown
 skill         Manage the editable prompts behind the AI phases
+sessions      Keep the Tråde page current and receive messages from it
 ```
 
 The `brain` branch itself carries no options. Each leaf declares its own flags, so the form is `pks brain extract --dry-run`, not `pks brain --dry-run extract`.
@@ -298,6 +299,22 @@ pks brain skill init <name> [options]
 ### skill show
 
 Prints the currently-resolved skill body to stdout with a header naming the source and content hash. Takes no options; the skill name is required. Full guide: [pks brain skill](/tools/pks/brain/skill).
+
+## sessions
+
+| Command | What it does |
+|---|---|
+| `sessions connect --machine <id> [--label <text>]` | Stores the machine id and the token from the Tråde page. |
+| `sessions [--dry-run]` | One tick: upload this machine's session metadata and live state. |
+| `sessions watch [--interval 5m]` | Ticks, live state within seconds, and messages from the page. |
+| `sessions install [--interval 5m] [--images] [--dry-run]` | Keeps `watch` running as a user service; cron and Task Scheduler get the tick only. |
+| `sessions uninstall` | Removes the service or the scheduled tick. |
+| `sessions status` | Last tick, last error, token and counts. |
+| `sessions forget` | Deletes this machine's sessions on the server. |
+| `sessions inbox connect --machine <id> [--cwd <dir>]…` | Stores the inbox token and, with `--cwd`, allows those folders. |
+| `sessions inbox enable`, `allow`, `disallow`, `disable`, `status` | The local policy for who can receive messages. |
+
+Full guide: [pks brain sessions](/tools/pks/brain/sessions).
 
 ## See also
 

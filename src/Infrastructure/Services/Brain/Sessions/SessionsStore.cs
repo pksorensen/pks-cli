@@ -44,6 +44,18 @@ public sealed class SessionsStatusFile
     [JsonPropertyName("open")] public int Open { get; set; }
     [JsonPropertyName("modelCalls")] public int ModelCalls { get; set; }
     [JsonPropertyName("pendingSummaries")] public int PendingSummaries { get; set; }
+
+    /// The server refused the credential last time: the next tick asks it again before doing any work.
+    [JsonPropertyName("refused")] public bool Refused { get; set; }
+}
+
+/// What the server holds: `last` per session of the slice, and the live state sent last,
+/// by a tick or by the live push. Both compare against it; `bundle.json` is the
+/// tick's diff base and is dropped whenever a picture failed to upload.
+public sealed class SessionsServerState
+{
+    [JsonPropertyName("slice")] public Dictionary<string, long> Slice { get; set; } = new(StringComparer.Ordinal);
+    [JsonPropertyName("live")] public SessionsLive Live { get; set; } = new();
 }
 
 /// `~/.pks-cli/brain/sessions/` (contract §9.3).
@@ -59,9 +71,11 @@ public sealed class SessionsStore(string root)
     public string CredentialsPath => System.IO.Path.Combine(Root, "credentials.json");
     public string CursorPath => System.IO.Path.Combine(Root, "cursor.json");
     public string BundlePath => System.IO.Path.Combine(Root, "bundle.json");
+    public string ServerStatePath => System.IO.Path.Combine(Root, "server-state.json");
     public string StatusPath => System.IO.Path.Combine(Root, "status.json");
     public string LogPath => System.IO.Path.Combine(Root, "sessions.log");
     public string LockPath => System.IO.Path.Combine(Root, ".lock");
+    public string UploadLockPath => System.IO.Path.Combine(Root, ".upload.lock");
     public WrappedWorkCache Work => new(System.IO.Path.Combine(Root, ".work"));
 
     /// <summary>
@@ -110,7 +124,7 @@ public sealed class SessionsStore(string root)
             : new Dictionary<string, SessionsCursorRow>(StringComparer.Ordinal);
 
     public void SaveCursor(Dictionary<string, SessionsCursorRow> cursor) => Write(CursorPath, cursor);
-    public void ClearCursor() { Delete(CursorPath); Delete(BundlePath); }
+    public void ClearCursor() { Delete(CursorPath); ClearBundle(); }
 
     public SessionsSlice? LoadBundle() => Read<SessionsSlice>(BundlePath);
 
@@ -118,7 +132,13 @@ public sealed class SessionsStore(string root)
     public void SaveBundle(SessionsSlice slice) => Write(BundlePath, slice);
 
     /// Drops the diff base, so the next tick PUTs the slice again.
-    public void ClearBundle() => Delete(BundlePath);
+    public void ClearBundle() { Delete(BundlePath); Delete(ServerStatePath); }
+
+    /// Drops the diff base only: the server has the slice, but not every picture.
+    public void ClearDiffBase() => Delete(BundlePath);
+
+    public SessionsServerState? LoadServerState() => Read<SessionsServerState>(ServerStatePath);
+    public void SaveServerState(SessionsServerState s) => Write(ServerStatePath, s);
 
     public SessionsStatusFile LoadStatus() => Read<SessionsStatusFile>(StatusPath) ?? new SessionsStatusFile();
     public void SaveStatus(SessionsStatusFile s) => Write(StatusPath, s);
@@ -137,16 +157,50 @@ public sealed class SessionsStore(string root)
         }
     }
 
-    public void Log(string line)
+    /// Held around a live PUT and the server-state.json that records it, by a tick or the live
+    /// push, in any process. The file stays: deleting it would let two holders in.
+    public FileStream? TryUploadLock()
     {
+        Directory.CreateDirectory(Root);
         try
         {
-            Directory.CreateDirectory(Root);
-            if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
-                File.Move(LogPath, LogPath + ".1", overwrite: true);
-            File.AppendAllText(LogPath, $"{DateTimeOffset.Now:yyyy-MM-ddTHH:mm:sszzz} {line}\n");
+            return new FileStream(UploadLockPath, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.None, 1);
         }
-        catch (IOException) { }
+        catch (IOException)
+        {
+            return null;
+        }
+    }
+
+    /// The other holder is one or two requests from done, so this is a short wait.
+    public async Task<FileStream> UploadLockAsync(CancellationToken ct)
+    {
+        var until = DateTimeOffset.UtcNow + UploadLockWait;
+        while (true)
+        {
+            if (TryUploadLock() is { } l) return l;
+            if (DateTimeOffset.UtcNow > until) throw new TimeoutException($"{UploadLockPath} is held by another program.");
+            await Task.Delay(50, ct);
+        }
+    }
+
+    private static readonly TimeSpan UploadLockWait = TimeSpan.FromMinutes(5);
+
+    private static readonly object LogGate = new();
+
+    public void Log(string line)
+    {
+        lock (LogGate)
+        {
+            try
+            {
+                Directory.CreateDirectory(Root);
+                if (File.Exists(LogPath) && new FileInfo(LogPath).Length > MaxLogBytes)
+                    File.Move(LogPath, LogPath + ".1", overwrite: true);
+                File.AppendAllText(LogPath, $"{DateTimeOffset.Now:yyyy-MM-ddTHH:mm:sszzz} {line}\n");
+            }
+            catch (IOException) { }
+        }
     }
 
     private static T? Read<T>(string path) where T : class

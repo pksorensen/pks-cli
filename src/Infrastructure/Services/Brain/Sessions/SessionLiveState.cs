@@ -34,29 +34,31 @@ public sealed class SessionLiveState(string? home = null)
     /// "open" in the sense the owner means, as in the prototype's `running()`.
     /// On Linux a recorded `procStart` must match field 22 of `/proc/<pid>/stat`,
     /// so a pid the kernel has since handed to another process is not "open".
-    public HashSet<string> OpenSessions(string? procRoot = null)
-    {
-        var open = new HashSet<string>(StringComparer.Ordinal);
-        var dir = Path.Combine(_home, ".claude", "sessions");
-        if (!Directory.Exists(dir)) return open;
-        foreach (var file in Directory.EnumerateFiles(dir, "*.json"))
-        {
-            try
-            {
-                using var doc = JsonDocument.Parse(File.ReadAllText(file));
-                var r = doc.RootElement;
-                if (!r.TryGetProperty("pid", out var pidEl) || !pidEl.TryGetInt32(out var pid)) continue;
-                var sid = Str(r, "sessionId");
-                if (sid.Length == 0) continue;
-                if (Str(r, "kind") == "bg") continue;
-                if (Alive(pid, Str(r, "procStart"), procRoot)) open.Add(sid);
-            }
-            catch (JsonException) { }
-            catch (IOException) { }
-            catch (UnauthorizedAccessException) { }
-        }
+    public HashSet<string> OpenSessions(string? procRoot = null) =>
+        OpenEntries(procRoot).Select(e => e.SessionId).ToHashSet(StringComparer.Ordinal);
 
-        return open;
+    /// The session files behind <see cref="OpenSessions"/>.
+    public IEnumerable<ClaudeSessionEntry> OpenEntries(string? procRoot = null)
+    {
+        foreach (var e in SessionEntries())
+        {
+            if (e.Kind == "bg") continue;
+            bool alive;
+            try { alive = Alive(e.Pid, e.ProcStart, procRoot); }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { alive = false; }
+            if (alive) yield return e;
+        }
+    }
+
+    /// When a transcript was last written, as `last` is sent; 0 when it is not there.
+    public static long Mtime(string path)
+    {
+        try
+        {
+            var f = new FileInfo(path);
+            return f.Exists ? new DateTimeOffset(f.LastWriteTimeUtc).ToUnixTimeMilliseconds() : 0;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { return 0; }
     }
 
     /// Every parseable `~/.claude/sessions/<pid>.json`, unvalidated: whether the pid

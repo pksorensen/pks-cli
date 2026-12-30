@@ -116,12 +116,7 @@ public static class ClaudeTranscript
     {
         if (!SessionsJson.IdPattern.IsMatch(sessionId)) return null;
         var projects = Path.Combine(home, ".claude", "projects");
-        if (cwd.Length > 0)
-        {
-            var slug = System.Text.RegularExpressions.Regex.Replace(cwd, "[^A-Za-z0-9]", "-");
-            var p = Path.Combine(projects, slug, sessionId + ".jsonl");
-            if (File.Exists(p)) return p;
-        }
+        if (SlugPath(home, sessionId, cwd) is { } bySlug && File.Exists(bySlug)) return bySlug;
 
         if (!Directory.Exists(projects)) return null;
         try
@@ -135,6 +130,14 @@ public static class ClaudeTranscript
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
 
         return null;
+    }
+
+    /// Where Claude Code puts a session started in <paramref name="cwd"/>. The file may not exist.
+    public static string? SlugPath(string home, string sessionId, string cwd)
+    {
+        if (cwd.Length == 0 || !SessionsJson.IdPattern.IsMatch(sessionId)) return null;
+        var slug = System.Text.RegularExpressions.Regex.Replace(cwd, "[^A-Za-z0-9]", "-");
+        return Path.Combine(home, ".claude", "projects", slug, sessionId + ".jsonl");
     }
 
     public static long Size(string? path)

@@ -16,6 +16,7 @@ public sealed class InboxStore(string root)
     public string PolicyPath => Path.Combine(Root, "inbox-policy.json");
     public string JournalPath => Path.Combine(Root, "inbox-journal.jsonl");
     public string LockPath => Path.Combine(Root, ".inbox.lock");
+    public string HolderPath => Path.Combine(Root, "inbox-holder.json");
 
     public InboxPolicyStore Policy(IUnixFs? fs = null) => new(PolicyPath, fs);
 
@@ -46,6 +47,32 @@ public sealed class InboxStore(string root)
     {
         using var l = TryLock();
         return l is null;
+    }
+
+    /// Names the program that took the lock, for `inbox status` only: the lock decides.
+    public void WriteHolder(string program)
+    {
+        try { InboxFiles.WritePrivate(HolderPath, JsonSerializer.Serialize(new InboxHolder { Program = program, Pid = Environment.ProcessId }, SessionsJson.Options)); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    public void ClearHolder()
+    {
+        try { File.Delete(HolderPath); }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException) { }
+    }
+
+    /// Who receives messages right now; null when nobody does. An unnamed holder has an empty program.
+    public InboxHolder? Holder()
+    {
+        if (!IsLocked()) return null;
+        try
+        {
+            return File.Exists(HolderPath)
+                ? JsonSerializer.Deserialize<InboxHolder>(File.ReadAllText(HolderPath), SessionsJson.Options) ?? new InboxHolder()
+                : new InboxHolder();
+        }
+        catch (Exception ex) when (ex is JsonException or IOException or UnauthorizedAccessException) { return new InboxHolder(); }
     }
 
     // ── journal ──────────────────────────────────────────────────────────────

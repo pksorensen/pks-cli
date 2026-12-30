@@ -11,7 +11,7 @@ public sealed class InboxListenerOptions
     public int PollWait { get; init; } = InboxJson.PollWaitSeconds;
 }
 
-/// `pks brain sessions listen` (§5–§7, §9). At most once: a message is written to
+/// The inbox part of `pks brain sessions watch` (§5–§7, §9). At most once: a message is written to
 /// a socket only straight after its own pull, only after `delivering` is on disk,
 /// and never again — there is no retry path for a delivery, only for receipts.
 public sealed class InboxListener(
@@ -31,6 +31,9 @@ public sealed class InboxListener(
     private volatile bool _replaced;
 
     public string Id { get; } = listenerId ?? InboxJson.NewListenerId();
+
+    /// True once another listener has taken this machine over.
+    public bool Replaced => _replaced;
 
     private void Log(string line) => log?.Invoke(line);
     private static long Now => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
@@ -90,7 +93,6 @@ public sealed class InboxListener(
                 }
                 catch (InboxConflictException ex) when (ex.Code == "listener_replaced")
                 {
-                    Log("another listener took over this machine; exiting");
                     _replaced = true;
                     _stop.Cancel();
                     return 0;
@@ -99,9 +101,9 @@ public sealed class InboxListener(
                 {
                     lastAgents = null; // re-register on the next turn
                 }
-                catch (InboxCredentialException ex)
+                catch (InboxCredentialException)
                 {
-                    Log(ex.Message);
+                    _exitCode = 3;
                     return 3;
                 }
                 catch (Exception ex) when (ex is HttpRequestException or InboxServerException or InboxConflictException
@@ -328,7 +330,6 @@ public sealed class InboxListener(
             }
             catch (InboxConflictException ex) when (ex.Code == "listener_replaced")
             {
-                Log("another listener took over this machine; exiting");
                 _replaced = true;
                 _stop.Cancel();
                 return;

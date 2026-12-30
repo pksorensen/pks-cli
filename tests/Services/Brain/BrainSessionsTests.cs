@@ -10,6 +10,7 @@ using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentAssertions;
+using PKS.Infrastructure.Services.Brain;
 using PKS.Infrastructure.Services.Brain.Asf;
 using PKS.Infrastructure.Services.Brain.Sessions;
 using PKS.Infrastructure.Services.Brain.Wrapped;
@@ -67,15 +68,19 @@ public sealed class BrainSessionsTests : IDisposable
     private sealed class FakeSource(string kind, List<FakeSession> sessions) : IAgentSessionSource
     {
         public int Reads;
+        public int Discoveries;
         public string Kind => kind;
         public bool IsAvailable => true;
         public string Location => "fake";
 
-        public IEnumerable<DiscoveredAgentSession> Discover(string? projectFilter = null) =>
-            sessions.Where(s => s.Tool == kind).Select(s => new DiscoveredAgentSession(kind, s.Id, s.Slug, s.Cwd, s.Path, s.Modified, s.Bytes)
+        public IEnumerable<DiscoveredAgentSession> Discover(string? projectFilter = null)
+        {
+            Discoveries++;
+            return sessions.Where(s => s.Tool == kind).Select(s => new DiscoveredAgentSession(kind, s.Id, s.Slug, s.Cwd, s.Path, s.Modified, s.Bytes)
             {
                 Origin = s.Origin,
             });
+        }
 
         public async IAsyncEnumerable<AsfEvent> ReadAsync(DiscoveredAgentSession session, ISecretMasker masker,
             [EnumeratorCancellation] CancellationToken ct = default)
@@ -321,6 +326,18 @@ public sealed class BrainSessionsTests : IDisposable
     }
 
     // ── incremental build ────────────────────────────────────────────────────
+
+    [Fact]
+    public async Task A_tick_records_what_the_server_holds_for_the_live_push()
+    {
+        const string id = "3f2a9c1e-5b7d-4e21-9a0c-1d2e3f4a5b6c";
+        var (res, _, _, _) = await TickAsync(Sessions(new FakeSession { Id = id }));
+        var state = Store.LoadServerState()!;
+        state.Slice.Should().BeEquivalentTo(res.Slice.Sessions.ToDictionary(s => s.Id, s => s.Last));
+        state.Live.Should().BeEquivalentTo(res.Live);
+        Store.ClearDiffBase();
+        Store.LoadServerState().Should().NotBeNull("a missing picture does not make the live push blind");
+    }
 
     [Fact]
     public async Task Unchanged_session_is_not_read_again_and_costs_no_model_call()
@@ -679,6 +696,109 @@ public sealed class BrainSessionsTests : IDisposable
         http.Requests.Single().Auth.Should().Be("Bearer kc-access-token");
     }
 
+    // ── live push beside the tick ────────────────────────────────────────────
+
+    private sealed class NoLiveApi : ISessionsLiveApi
+    {
+        public Task<bool> PutLiveAsync(SessionsLive live, CancellationToken ct) => throw new InvalidOperationException("nothing should be sent");
+    }
+
+    private Task<LiveRound> PushRoundAsync() =>
+        new SessionsLivePush(Store, Home, new NoLiveApi(), () => { }, () => Now, procRoot: Path.Combine(_dir, "proc")).RoundAsync(default);
+
+    [Fact]
+    public async Task A_tick_sends_the_same_last_as_the_live_push_so_an_idle_session_costs_no_push()
+    {
+        FakeProcess(301, ThumbSession, "42");
+        var sessions = Sessions(new FakeSession { Id = ThumbSession });
+        var at = Now.AddMinutes(-3);
+        File.SetLastWriteTimeUtc(sessions[0].Path, at.UtcDateTime);
+
+        var (res, _, _, _) = await TickAsync(sessions, maxModelCalls: 0);
+        res.Live.Last[ThumbSession].Should().Be(at.ToUnixTimeMilliseconds());
+        res.Slice.Sessions.Single().Last.Should().BeLessThan(at.ToUnixTimeMilliseconds(), "the slice keeps the last prompt");
+        (await PushRoundAsync()).Should().Be(LiveRound.Nothing);
+
+        // Closed: neither the tick nor the push moves it back.
+        File.Delete(Path.Combine(Home, ".claude", "sessions", "301.json"));
+        for (var i = 0; i < 2; i++)
+        {
+            (res, _, _, _) = await TickAsync(sessions, maxModelCalls: 0);
+            res.Live.Open.Should().BeEmpty();
+            res.Live.Last[ThumbSession].Should().Be(at.ToUnixTimeMilliseconds());
+        }
+
+        (await PushRoundAsync()).Should().Be(LiveRound.Nothing);
+    }
+
+    [Fact]
+    public async Task The_tick_sends_what_is_open_when_it_uploads_and_holds_the_upload_lock_only_then()
+    {
+        FakeProcess(302, ThumbSession, "42");
+        var sessions = Sessions(new FakeSession { Id = ThumbSession });
+        var free = new List<(string Call, bool Free)>();
+        var http = new RecordingHandler
+        {
+            Override = r =>
+            {
+                var live = r.RequestUri!.AbsolutePath.EndsWith("/live", StringComparison.Ordinal);
+                using var l = Store.TryUploadLock();
+                free.Add((live ? "live" : "slice", l is not null));
+                if (!live) File.Delete(Path.Combine(Home, ".claude", "sessions", "302.json")); // closed while the slice is on its way
+                return null;
+            },
+        };
+        var (res, _, _, _) = await TickAsync(sessions, http: http, maxModelCalls: 0);
+        res.Live.Open.Should().BeEmpty();
+        free.Should().Equal(("slice", true), ("live", false));
+        Store.TryUploadLock().Should().NotBeNull();
+    }
+
+    [Fact]
+    public async Task A_failed_upload_does_not_make_the_next_tick_read_everything_again()
+    {
+        var sessions = Sessions(new FakeSession { Id = ThumbSession });
+        var http = new RecordingHandler { Override = _ => new HttpResponseMessage(HttpStatusCode.InternalServerError) };
+        var source = new FakeSource(AsfSource.Claude, sessions);
+        await FluentActions.Awaiting(() => TickAsync(sessions, http: http, source: source, maxModelCalls: 0)).Should().ThrowAsync<SessionsServerException>();
+        source.Reads.Should().Be(1);
+        Store.LoadBundle().Should().BeNull();
+
+        http.Override = null;
+        var (res, _, _, _) = await TickAsync(sessions, http: http, source: source, maxModelCalls: 0);
+        source.Reads.Should().Be(1);
+        res.SlicePut.Should().BeTrue();
+    }
+
+    [Fact]
+    public async Task A_refused_credential_is_asked_about_before_any_work()
+    {
+        Store.SaveConfig(new SessionsConfig { Machine = "laptop-3f9a", Label = "Mikkels laptop", Server = "https://platform.test" });
+        var source = new FakeSource(AsfSource.Claude, []);
+        var model = new FakeModel();
+        var http = new RecordingHandler { Override = _ => new HttpResponseMessage(HttpStatusCode.Unauthorized) };
+        var discovery = new Moq.Mock<PKS.Infrastructure.Services.Discovery.IAgenticPlatformDiscovery>();
+        Moq.ReturnsExtensions.ThrowsAsync(discovery.Setup(d => d.BrainAsync(Moq.It.IsAny<string>(), Moq.It.IsAny<CancellationToken>())), new HttpRequestException("none"));
+        var runner = new PKS.Commands.Brain.SessionsRunner(null!, [source], model, new SecretMasker(), new SessionsClient(new HttpClient(http)), null!, discovery.Object);
+        var settings = new PKS.Commands.Brain.BrainSessionsPushSettings { StateDir = Store.Root, Token = "bkt_test", NoLogin = true, Quiet = true };
+
+        // Never uploaded: the first tick asks too.
+        (await runner.TickAsync(settings)).Should().Be(3);
+        // The server holds a slice, but refused last time.
+        Store.SaveServerState(new SessionsServerState());
+        (await runner.TickAsync(settings)).Should().Be(3);
+        (await runner.CheckCredentialAsync(settings, default)).Should().Be(3, "watch then starts none of its parts");
+        http.Requests.Should().HaveCount(6, "one live PUT and its 401 retry each time").And.OnlyContain(r => r.Url.EndsWith("/live"));
+        source.Discoveries.Should().Be(0);
+
+        http.Override = null;
+        http.Requests.Clear();
+        (await runner.CheckCredentialAsync(settings, default)).Should().Be(0);
+        (await runner.CheckCredentialAsync(settings, default)).Should().Be(0);
+        http.Requests.Should().ContainSingle("an accepted credential is not asked about again");
+        Store.LoadStatus().Refused.Should().BeFalse();
+    }
+
     // ── records ──────────────────────────────────────────────────────────────
 
     [Fact]
@@ -720,7 +840,7 @@ public sealed class BrainSessionsTests : IDisposable
     // ── schedule and lock ────────────────────────────────────────────────────
 
     [Fact]
-    public void Scheduler_units_tick_every_five_minutes_without_login()
+    public void Tick_script_and_schedules_run_every_five_minutes_without_login()
     {
         var script = "/home/mikkel/.pks-cli/brain/daemon/sessions-tick.sh";
         var five = SessionsSchedule.ParseInterval("5m");
@@ -729,12 +849,59 @@ public sealed class BrainSessionsTests : IDisposable
 
         SessionsSchedule.ShellScript("/usr/bin/pks").Should().Contain("brain sessions --quiet --no-login");
         SessionsSchedule.ShellScript("/usr/bin/pks").Should().NotContain("PKS_BRAIN_TOKEN");
-        SessionsSchedule.SystemdTimer(five).Should().Contain("OnBootSec=2min").And.Contain("OnUnitActiveSec=5min").And.Contain("Persistent=true");
-        SessionsSchedule.SystemdService(script).Should().Contain(script);
         SessionsSchedule.CronLine(script, five).Should().Be($"*/5 * * * * {script}");
-        SessionsSchedule.LaunchAgent(script, five, "/tmp/x.log").Should().Contain("<integer>300</integer>");
         SessionsSchedule.SchTasksCreateArgs(script, five).Should().Contain("/sc minute /mo 5");
         SessionsSchedule.WatchHint("pks", five).Should().Contain("tmux").And.Contain("brain sessions watch");
+    }
+
+    private static SessionsInstallPlan Plan(DaemonScheduler s, params string[] existing) =>
+        SessionsSchedule.Plan(s, "/home/mikkel/.pks-cli/brain", "/home/mikkel", "/usr/bin/pks", "", TimeSpan.FromMinutes(5), "/home/mikkel/x.log", existing.Contains);
+
+    [Fact]
+    public void Systemd_runs_watch_as_a_service_that_always_restarts()
+    {
+        var p = Plan(DaemonScheduler.Systemd);
+        p.Watches.Should().BeTrue();
+        p.ScriptBody.Should().Contain("exec /usr/bin/pks brain sessions watch --interval 5m --quiet --no-login");
+        var unit = p.Units.Should().ContainSingle().Which;
+        unit.Path.Should().EndWith("pks-brain-sessions.service");
+        unit.Body.Should().Contain($"ExecStart={p.Script}").And.Contain("Restart=always").And.Contain("Type=simple").And.Contain("WantedBy=default.target");
+        p.Before.Should().BeEmpty();
+        p.Remove.Should().BeEmpty();
+        p.Commands.Select(c => c.Args).Should().Equal("--user daemon-reload", "--user enable pks-brain-sessions.service", "--user restart pks-brain-sessions.service");
+    }
+
+    [Fact]
+    public void Systemd_install_moves_away_from_the_old_timer()
+    {
+        const string timer = "/home/mikkel/.config/systemd/user/pks-brain-sessions.timer";
+        SessionsSchedule.SystemdPath("/home/mikkel", "pks-brain-sessions.timer").Should().Be(timer);
+        var tick = SessionsSchedule.ScriptPath("/home/mikkel/.pks-cli/brain", false);
+        var p = Plan(DaemonScheduler.Systemd, timer, tick);
+        p.Before.Should().Equal(("systemctl", "--user disable --now pks-brain-sessions.timer"));
+        p.Remove.Should().Equal(timer, tick);
+    }
+
+    [Fact]
+    public void Launchd_keeps_watch_alive_and_replaces_a_loaded_agent()
+    {
+        var agent = SessionsSchedule.LaunchAgentPath("/home/mikkel");
+        Plan(DaemonScheduler.Launchd).Before.Should().BeEmpty();
+        var p = Plan(DaemonScheduler.Launchd, agent);
+        p.Units.Single().Body.Should().Contain("<key>KeepAlive</key><true/>").And.Contain("sessions-watch.sh").And.NotContain("StartInterval");
+        p.Before.Single().Args.Should().StartWith("bootout gui/").And.NotContain("$(");
+        p.Commands.Single().Args.Should().StartWith("bootstrap gui/").And.EndWith(agent);
+    }
+
+    [Theory]
+    [InlineData(DaemonScheduler.Cron)]
+    [InlineData(DaemonScheduler.SchTasks)]
+    public void Cron_and_task_scheduler_only_get_the_tick(DaemonScheduler s)
+    {
+        var p = Plan(s);
+        p.Watches.Should().BeFalse();
+        p.ScriptBody.Should().Contain("brain sessions --quiet --no-login").And.NotContain("watch");
+        p.Remove.Should().BeEmpty();
     }
 
     [Fact]

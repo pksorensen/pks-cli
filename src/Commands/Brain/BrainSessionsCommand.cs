@@ -1,8 +1,10 @@
 using System.ComponentModel;
+using System.Runtime.InteropServices;
 using System.Text.Json;
 using PKS.Infrastructure.Services.Brain;
 using PKS.Infrastructure.Services.Brain.Asf;
 using PKS.Infrastructure.Services.Brain.Sessions;
+using PKS.Infrastructure.Services.Brain.Sessions.Inbox;
 using PKS.Infrastructure.Services.Brain.Wrapped;
 using PKS.Infrastructure.Services.Discovery;
 using PKS.Infrastructure.Services.Runner;
@@ -22,7 +24,7 @@ public class BrainSessionsSettings : BrainSettings
     public string? Server { get; set; }
 
     [CommandOption("--token <TOKEN>")]
-    [Description("Sessions token (`-` reads it from stdin). Otherwise PKS_SESSIONS_TOKEN, then credentials.json. PKS_BRAIN_TOKEN is never used.")]
+    [Description("Sessions token (`--token=-` reads it from stdin). Otherwise PKS_SESSIONS_TOKEN, then credentials.json. PKS_BRAIN_TOKEN is never used.")]
     public string? Token { get; set; }
 
     [CommandOption("--no-login")]
@@ -98,7 +100,7 @@ public sealed class BrainSessionsInstallSettings : BrainSessionsSettings
     public string Interval { get; set; } = "5m";
 
     [CommandOption("--images")]
-    [Description("Scheduled ticks draw thumbnails (stored in config.json).")]
+    [Description("Ticks draw thumbnails (stored in config.json).")]
     public bool Images { get; set; }
 
     [CommandOption("--exe <PATH>")]
@@ -106,7 +108,7 @@ public sealed class BrainSessionsInstallSettings : BrainSessionsSettings
     public string? Exe { get; set; }
 
     [CommandOption("--dry-run")]
-    [Description("Print the script and unit files, write nothing.")]
+    [Description("Print the script, the unit files and every command; change nothing.")]
     public bool DryRun { get; set; }
 }
 
@@ -182,6 +184,35 @@ public sealed class SessionsRunner(
             ForceRefresh: force,
             IgnoreEnvironment: true), ct))?.Value;
 
+    /// The live push's way to the server. It uses the tick's credential but never starts a login.
+    public ISessionsLiveApi LiveApi(BrainSessionsSettings s) => new LiveClient(this, client, s);
+
+    private sealed class LiveClient(SessionsRunner runner, SessionsClient client, BrainSessionsSettings s) : ISessionsLiveApi
+    {
+        private readonly BrainSessionsSettings _silent = new()
+        {
+            Server = s.Server,
+            Token = s.Token,
+            StateDir = s.StateDir,
+            NoLogin = true,
+        };
+
+        private (string Server, BrainEndpoint Endpoint, DateTimeOffset At)? _found;
+
+        public async Task<bool> PutLiveAsync(SessionsLive live, CancellationToken ct)
+        {
+            var store = runner.Store(s);
+            var cfg = store.LoadConfig() ?? throw new InvalidOperationException("not connected");
+            var server = s.Server ?? (cfg.Server.Length > 0 ? cfg.Server : DefaultServer);
+            if (_found is not { } f || f.Server != server || DateTimeOffset.UtcNow - f.At > TimeSpan.FromMinutes(10))
+                _found = f = (server, await runner.EndpointAsync(server, ct), DateTimeOffset.UtcNow);
+            var resolver = new SessionsCredentialResolver(store,
+                interactiveLogin: (force, c) => runner.KeycloakLoginAsync(_silent, f.Endpoint, force, c));
+            return await client.PutLiveAsync(f.Endpoint.ApiBase, cfg.Machine, JsonSerializer.Serialize(live, SessionsJson.Options),
+                async (force, c) => (await resolver.ResolveAsync(s.Token, allowLogin: !s.NoLogin, force, c))?.Token, ct);
+        }
+    }
+
     /// One tick, with its exit code. Writes sessions.log and status.json.
     public async Task<int> TickAsync(BrainSessionsPushSettings s, CancellationToken ct = default)
     {
@@ -222,6 +253,8 @@ public sealed class SessionsRunner(
             }
         }
 
+        if (endpoint is not null && await CheckAsync(store, config, status, endpoint, tokens!, home, ct) is var code and not 0) return code;
+
         var tick = new SessionsTick(sources, model, masker, images ? new WrappedWebpConverter() : null, client);
         var log = s.Quiet ? null : new Progress<string>(l => AnsiConsole.MarkupLine($"[grey]{Markup.Escape(l)}[/]"));
         SessionsTickResult r;
@@ -243,18 +276,7 @@ public sealed class SessionsRunner(
                 Token = tokens,
             }, log, ct);
         }
-        catch (SessionsCredentialException ex)
-        {
-            Fail(store, status, ex.Message);
-            AnsiConsole.MarkupLine($"[red]{Markup.Escape(ex.Message)}[/]");
-            return 3;
-        }
-        catch (Exception ex) when (ex is SessionsServerException or HttpRequestException or TaskCanceledException)
-        {
-            Fail(store, status, ex.Message);
-            AnsiConsole.MarkupLine($"[red]{Markup.Escape(ex.Message)}[/]");
-            return 4;
-        }
+        catch (Exception ex) when (IsUploadFailure(ex, ct)) { return UploadFailed(store, status, ex); }
 
         var took = DateTimeOffset.UtcNow - started;
         var line = $"tick {(s.DryRun ? "(dry run) " : "")}{took.TotalSeconds:0.0}s: {r.Discovered} found, {r.Read} read, {r.Slice.Sessions.Count} in slice, "
@@ -281,6 +303,64 @@ public sealed class SessionsRunner(
 
         if (s.DryRun) PrintAudit(r);
         return 0;
+    }
+
+    /// Before `watch` starts its parts: 3 when the credential is still refused, so a restarted
+    /// service neither redoes the tick nor registers its inbox just to leave again.
+    public async Task<int> CheckCredentialAsync(BrainSessionsSettings s, CancellationToken ct)
+    {
+        var store = Store(s);
+        var status = store.LoadStatus();
+        if (!status.Refused || store.LoadConfig() is not { } config) return 0;
+        var endpoint = await EndpointAsync(s.Server ?? (config.Server.Length > 0 ? config.Server : DefaultServer), ct);
+        var tokens = Tokens(store, s, endpoint);
+        if (await tokens(false, ct) is null) return 0; // the tick says so
+        return await CheckAsync(store, config, status, endpoint, tokens, Environment.GetFolderPath(Environment.SpecialFolder.UserProfile), ct);
+    }
+
+    /// Asks the server about the credential with one small live PUT, when it was refused last
+    /// time or has never been used. Otherwise nothing is sent.
+    private async Task<int> CheckAsync(SessionsStore store, SessionsConfig config, SessionsStatusFile status, BrainEndpoint endpoint,
+        SessionsClient.TokenSource tokens, string home, CancellationToken ct)
+    {
+        if (!status.Refused && store.LoadServerState() is not null) return 0;
+        try
+        {
+            using var lk = await store.UploadLockAsync(ct);
+            var held = store.LoadServerState();
+            var live = new SessionsLive { Last = held?.Live.Last ?? [] };
+            live.Open.AddRange(new SessionLiveState(home).OpenSessions()
+                .Where(id => held?.Slice.ContainsKey(id) ?? SessionsJson.IdPattern.IsMatch(id)).Order(StringComparer.Ordinal));
+            // False = 404 `no_slice`: the credential is fine, and the tick sends the slice.
+            var put = await client.PutLiveAsync(endpoint.ApiBase, config.Machine, JsonSerializer.Serialize(live, SessionsJson.Options), tokens, ct);
+            if (put && held is not null)
+            {
+                held.Live = live;
+                store.SaveServerState(held);
+            }
+        }
+        catch (Exception ex) when (IsUploadFailure(ex, ct)) { return UploadFailed(store, status, ex); }
+
+        if (status.Refused)
+        {
+            status.Refused = false;
+            store.SaveStatus(status);
+        }
+
+        return 0;
+    }
+
+    private static bool IsUploadFailure(Exception ex, CancellationToken ct) =>
+        ex is SessionsCredentialException or SessionsServerException or HttpRequestException or TimeoutException
+        || (ex is TaskCanceledException && !ct.IsCancellationRequested);
+
+    private static int UploadFailed(SessionsStore store, SessionsStatusFile status, Exception ex)
+    {
+        var refused = ex is SessionsCredentialException;
+        status.Refused |= refused;
+        Fail(store, status, ex.Message);
+        AnsiConsole.MarkupLine($"[red]{Markup.Escape(ex.Message)}[/]");
+        return refused ? 3 : 4;
     }
 
     private static void Fail(SessionsStore store, SessionsStatusFile status, string error)
@@ -319,8 +399,8 @@ public sealed class BrainSessionsPushCommand(SessionsRunner runner) : AsyncComma
     public override Task<int> ExecuteAsync(CommandContext context, BrainSessionsPushSettings settings) => runner.TickAsync(settings);
 }
 
-/// `pks brain sessions watch` — the foreground loop for a box without a scheduler.
-public sealed class BrainSessionsWatchCommand(SessionsRunner runner) : AsyncCommand<BrainSessionsWatchSettings>
+/// `pks brain sessions watch` — tick, live push and inbox in one process (inbox.md §0.2).
+public sealed class BrainSessionsWatchCommand(SessionsRunner runner, InboxRunner inbox) : AsyncCommand<BrainSessionsWatchSettings>
 {
     public override async Task<int> ExecuteAsync(CommandContext context, BrainSessionsWatchSettings settings)
     {
@@ -330,22 +410,96 @@ public sealed class BrainSessionsWatchCommand(SessionsRunner runner) : AsyncComm
             return 1;
         }
 
-        var stored = runner.Store(settings).LoadConfig()?.Interval;
-        var interval = SessionsSchedule.ParseInterval(settings.Interval ?? stored ?? "5m");
-        using var cts = new CancellationTokenSource();
-        Console.CancelKeyPress += (_, e) => { e.Cancel = true; cts.Cancel(); };
-        AnsiConsole.MarkupLine($"[grey]Ticking every {interval.TotalMinutes:0.#} min. Ctrl+C stops.[/]");
-        while (!cts.IsCancellationRequested)
+        var store = runner.Store(settings);
+        TimeSpan interval;
+        try { interval = SessionsSchedule.ParseInterval(settings.Interval ?? store.LoadConfig()?.Interval ?? "5m"); }
+        catch (FormatException ex) { AnsiConsole.MarkupLine($"[red]{Markup.Escape(ex.Message)}[/]"); return 1; }
+
+        // stdin holds the token once, and every tick asks for it.
+        if (settings.Token == "-") settings.Token = (await Console.In.ReadLineAsync() ?? "").Trim();
+
+        void Say(string line)
         {
-            int code;
-            try { code = await runner.TickAsync(settings, cts.Token); }
-            catch (OperationCanceledException) { break; }
-            if (code is 2 or 3) return code; // not connected / refused: waiting will not fix it
-            try { await Task.Delay(interval, cts.Token); }
-            catch (OperationCanceledException) { break; }
+            store.Log(line);
+            if (!settings.Quiet) AnsiConsole.MarkupLine($"[grey]{DateTimeOffset.Now:HH:mm:ss}[/] {Markup.Escape(line)}");
         }
 
-        return 0;
+        void Warn(string line)
+        {
+            store.Log(line);
+            AnsiConsole.MarkupLine($"[grey]{DateTimeOffset.Now:HH:mm:ss}[/] [yellow]{Markup.Escape(line)}[/]");
+        }
+
+        var early = EarlyTick(settings);
+        var watch = new SessionsWatch(new SessionsWatchOptions { Interval = interval }, Warn)
+        {
+            Tick = (isEarly, ct) => runner.TickAsync(isEarly ? early : settings, ct),
+        };
+        var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        var push = new SessionsLivePush(store, home, runner.LiveApi(settings), watch.RequestEarlyTick, log: Warn);
+        watch.Push = push.RoundAsync;
+
+        var inboxSettings = new BrainSessionsInboxSettings { Server = settings.Server, StateDir = settings.StateDir, Quiet = settings.Quiet };
+        var supported = !OperatingSystem.IsWindows();
+        if (supported) watch.Inbox = inbox.Supervisor(inboxSettings, Say, Warn).RunAsync;
+
+        if (store.LoadConfig() is not null)
+        {
+            var inboxStore = inbox.Store(inboxSettings);
+            var line = SessionsWatch.StartLine(interval, supported,
+                supported && new InboxCredentialResolver(inboxStore).Resolve(null) is not null, supported ? inboxStore.Policy().Load(out _) : null);
+            store.Log("watch: " + line);
+            if (!settings.Quiet) AnsiConsole.MarkupLine(Markup.Escape(line) + " [grey]Ctrl+C stops.[/]");
+        }
+
+        using var stop = new StopSignals();
+        try
+        {
+            if (await runner.CheckCredentialAsync(settings, stop.Token) == 3) return 3;
+        }
+        catch (OperationCanceledException) when (stop.Token.IsCancellationRequested) { return 0; }
+
+        return await watch.RunAsync(stop.Token);
+    }
+
+    /// A tick between two full ones: gets a new session into the slice, spends nothing on models.
+    public static BrainSessionsPushSettings EarlyTick(BrainSessionsPushSettings s) => new()
+    {
+        Server = s.Server,
+        Token = s.Token,
+        NoLogin = s.NoLogin,
+        Quiet = s.Quiet,
+        StateDir = s.StateDir,
+        Since = s.Since,
+        Limit = s.Limit,
+        NoImages = true,
+        MaxModelCalls = 0,
+    };
+}
+
+/// Ctrl+C and SIGTERM as a token. A second signal ends the process the usual way.
+public sealed class StopSignals : IDisposable
+{
+    private readonly CancellationTokenSource _cts = new();
+    private readonly List<PosixSignalRegistration> _signals = [];
+
+    public CancellationToken Token => _cts.Token;
+
+    public StopSignals()
+    {
+        foreach (var s in new[] { PosixSignal.SIGINT, PosixSignal.SIGTERM })
+            _signals.Add(PosixSignalRegistration.Create(s, c =>
+            {
+                if (_cts.IsCancellationRequested) return;
+                c.Cancel = true;
+                _cts.Cancel();
+            }));
+    }
+
+    public void Dispose()
+    {
+        foreach (var s in _signals) s.Dispose();
+        _cts.Dispose();
     }
 }
 
@@ -392,9 +546,12 @@ public sealed class BrainSessionsConnectCommand(SessionsRunner runner) : AsyncCo
     }
 }
 
-/// `pks brain sessions install` — the five-minute scheduler unit (§9.5).
+/// `pks brain sessions install` — `watch` as a user service, or the tick where only that fits (inbox.md §0.2).
 public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessRunner processes) : AsyncCommand<BrainSessionsInstallSettings>
 {
+    /// What cron and Task Scheduler cannot do.
+    public const string TickOnlyNote = "This scheduler can only run ticks: the page is up to an interval behind, and messages are not received. Both need `watch`:";
+
     public override async Task<int> ExecuteAsync(CommandContext context, BrainSessionsInstallSettings settings)
     {
         TimeSpan interval;
@@ -403,47 +560,30 @@ public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessR
 
         var store = runner.Store(settings);
         var (exe, prefix) = SessionsSchedule.Launcher(settings.Exe, Environment.ProcessPath);
-        var windows = OperatingSystem.IsWindows();
-        var script = SessionsSchedule.ScriptPath(runner.BrainRoot, windows);
-        var body = windows ? SessionsSchedule.WindowsScript(exe, prefix) : SessionsSchedule.ShellScript(exe, prefix);
         var home = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
         var scheduler = BrainDaemonService.DetectScheduler();
+        var hint = OperatingSystem.IsWindows()
+            ? $"{exe}{prefix} brain sessions watch"
+            : SessionsSchedule.WatchHint(exe + prefix, interval);
 
-        var units = new List<(string Path, string Body)>();
-        var commands = new List<(string Cmd, string Args)>();
-        switch (scheduler)
+        if (scheduler == DaemonScheduler.None)
         {
-            case DaemonScheduler.Systemd:
-                units.Add((SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + ".service"), SessionsSchedule.SystemdService(script)));
-                units.Add((SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + ".timer"), SessionsSchedule.SystemdTimer(interval)));
-                commands.Add(("systemctl", "--user daemon-reload"));
-                commands.Add(("systemctl", $"--user enable --now {SessionsSchedule.UnitName}.timer"));
-                break;
-            case DaemonScheduler.Launchd:
-                units.Add((SessionsSchedule.LaunchAgentPath(home), SessionsSchedule.LaunchAgent(script, interval, store.LogPath)));
-                commands.Add(("launchctl", $"bootstrap gui/{Environment.GetEnvironmentVariable("UID") ?? "$(id -u)"} {SessionsSchedule.LaunchAgentPath(home)}"));
-                break;
-            case DaemonScheduler.SchTasks:
-                commands.Add(("schtasks", SessionsSchedule.SchTasksCreateArgs(script, interval)));
-                break;
-            case DaemonScheduler.Cron:
-                units.Add(("crontab", SessionsSchedule.CronMarker + "\n" + SessionsSchedule.CronLine(script, interval)));
-                break;
+            AnsiConsole.MarkupLine("[yellow]No scheduler here (no user systemd bus, no cron); nothing was installed.[/] Run watch in tmux instead:");
+            AnsiConsole.MarkupLine($"  [bold]{Markup.Escape(hint)}[/]");
+            return 0;
         }
 
-        if (settings.DryRun || scheduler == DaemonScheduler.None)
+        var plan = SessionsSchedule.Plan(scheduler, runner.BrainRoot, home, exe, prefix, interval, store.LogPath);
+        if (settings.DryRun)
         {
-            AnsiConsole.MarkupLine($"[grey]Scheduler:[/] {scheduler}");
-            AnsiConsole.MarkupLine($"[grey]{Markup.Escape(script)}[/]");
-            AnsiConsole.WriteLine(body);
-            foreach (var (p, b) in units) { AnsiConsole.MarkupLine($"[grey]{Markup.Escape(p)}[/]"); AnsiConsole.WriteLine(b); }
-            foreach (var (c, a) in commands) AnsiConsole.MarkupLine($"[grey]$[/] {Markup.Escape(c + " " + a)}");
-            if (scheduler == DaemonScheduler.None)
-            {
-                AnsiConsole.MarkupLine("[yellow]No scheduler here (no user systemd bus, no cron).[/] Run the loop in tmux instead:");
-                AnsiConsole.MarkupLine($"  [bold]{Markup.Escape(SessionsSchedule.WatchHint(exe + prefix, interval))}[/]");
-            }
-
+            AnsiConsole.MarkupLine($"[grey]Scheduler:[/] {scheduler}, runs {(plan.Watches ? "watch as a service" : $"a tick every {interval.TotalMinutes:0} min")}");
+            foreach (var (c, a) in plan.Before) AnsiConsole.MarkupLine($"[grey]$[/] {Markup.Escape(c + " " + a)}");
+            foreach (var p in plan.Remove) AnsiConsole.MarkupLine($"[grey]remove[/] {Markup.Escape(p)}");
+            AnsiConsole.MarkupLine($"[grey]write[/] {Markup.Escape(plan.Script)}");
+            AnsiConsole.WriteLine(plan.ScriptBody);
+            foreach (var (p, b) in plan.Units) { AnsiConsole.MarkupLine($"[grey]write[/] {Markup.Escape(p)}"); AnsiConsole.WriteLine(b); }
+            foreach (var (c, a) in plan.Commands) AnsiConsole.MarkupLine($"[grey]$[/] {Markup.Escape(c + " " + a)}");
+            if (!plan.Watches) PrintTickOnly(hint);
             return 0;
         }
 
@@ -455,11 +595,18 @@ public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessR
         }
         else
         {
-            AnsiConsole.MarkupLine("[yellow]Not connected yet: the timer will exit 2 until `pks brain sessions connect` has run.[/]");
+            AnsiConsole.MarkupLine("[yellow]Not connected yet: nothing is uploaded until `pks brain sessions connect` has run.[/]");
         }
 
-        SessionsSchedule.WriteExecutable(script, body);
-        foreach (var (p, b) in units.Where(u => u.Path != "crontab"))
+        foreach (var (c, a) in plan.Before) await processes.RunAsync(c, a);
+        foreach (var p in plan.Remove)
+        {
+            File.Delete(p);
+            AnsiConsole.MarkupLine($"[grey]removed[/] {Markup.Escape(p)}");
+        }
+
+        SessionsSchedule.WriteExecutable(plan.Script, plan.ScriptBody);
+        foreach (var (p, b) in plan.Units.Where(u => u.Path != "crontab"))
         {
             Directory.CreateDirectory(Path.GetDirectoryName(p)!);
             await File.WriteAllTextAsync(p, b);
@@ -467,15 +614,16 @@ public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessR
         }
 
         var ok = true;
+        var commands = plan.Commands.ToList();
         if (scheduler == DaemonScheduler.Cron)
         {
             var existing = await processes.RunAsync("crontab", "-l");
             var lines = (existing.ExitCode == 0 ? existing.StandardOutput : "").Split('\n')
-                .Where(l => !l.Contains(SessionsSchedule.CronMarker, StringComparison.Ordinal) && !l.Contains(script, StringComparison.Ordinal))
+                .Where(l => !l.Contains(SessionsSchedule.CronMarker, StringComparison.Ordinal) && !l.Contains(plan.Script, StringComparison.Ordinal))
                 .Where(l => l.Length > 0).ToList();
             lines.Add(SessionsSchedule.CronMarker);
-            lines.Add(SessionsSchedule.CronLine(script, interval));
-            var tmp = Path.Combine(Path.GetDirectoryName(script)!, "crontab.sessions.pending");
+            lines.Add(SessionsSchedule.CronLine(plan.Script, interval));
+            var tmp = Path.Combine(Path.GetDirectoryName(plan.Script)!, "crontab.sessions.pending");
             await File.WriteAllTextAsync(tmp, string.Join('\n', lines) + "\n");
             commands.Add(("crontab", tmp));
         }
@@ -483,6 +631,13 @@ public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessR
         foreach (var (c, a) in commands)
         {
             var run = await processes.RunAsync(c, a);
+            var until = DateTimeOffset.UtcNow + SessionsSchedule.LaunchdRetryFor;
+            for (; DateTimeOffset.UtcNow < until && run.ExitCode != 0 && c == "launchctl" && plan.Before.Count > 0;)
+            {
+                await Task.Delay(1000);
+                run = await processes.RunAsync(c, a);
+            }
+
             if (run.ExitCode != 0)
             {
                 ok = false;
@@ -490,8 +645,17 @@ public sealed class BrainSessionsInstallCommand(SessionsRunner runner, IProcessR
             }
         }
 
-        AnsiConsole.MarkupLine(ok ? $"[green]Scheduled[/] every {interval.TotalMinutes:0} min via {scheduler}." : "[yellow]Wrote the files; run the failed step by hand.[/]");
+        if (!ok) AnsiConsole.MarkupLine("[yellow]Wrote the files; run the failed step by hand.[/]");
+        else if (plan.Watches) AnsiConsole.MarkupLine($"[green]Running[/] as a service via {scheduler}: overview every {interval.TotalMinutes:0} min and live in between, and messages once they are turned on.");
+        else AnsiConsole.MarkupLine($"[green]Scheduled[/] every {interval.TotalMinutes:0} min via {scheduler}.");
+        if (!plan.Watches) PrintTickOnly(hint);
         return ok ? 0 : 1;
+    }
+
+    private static void PrintTickOnly(string hint)
+    {
+        AnsiConsole.MarkupLine($"[yellow]{Markup.Escape(TickOnlyNote)}[/]");
+        AnsiConsole.MarkupLine($"  [bold]{Markup.Escape(hint)}[/]");
     }
 }
 
@@ -505,13 +669,17 @@ public sealed class BrainSessionsUninstallCommand(SessionsRunner runner, IProces
         switch (BrainDaemonService.DetectScheduler())
         {
             case DaemonScheduler.Systemd:
-                await processes.RunAsync("systemctl", $"--user disable --now {SessionsSchedule.UnitName}.timer");
                 foreach (var u in new[] { ".timer", ".service" })
-                    if (File.Exists(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + u))) File.Delete(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + u));
+                {
+                    if (!File.Exists(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + u))) continue;
+                    await processes.RunAsync("systemctl", $"--user disable --now {SessionsSchedule.UnitName}{u}");
+                    File.Delete(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + u));
+                }
+
                 await processes.RunAsync("systemctl", "--user daemon-reload");
                 break;
             case DaemonScheduler.Launchd:
-                await processes.RunAsync("launchctl", $"bootout gui/{Environment.GetEnvironmentVariable("UID") ?? "$(id -u)"}/{SessionsSchedule.LaunchdLabel}");
+                await processes.RunAsync("launchctl", $"bootout {SessionsSchedule.LaunchdDomain()}/{SessionsSchedule.LaunchdLabel}");
                 if (File.Exists(SessionsSchedule.LaunchAgentPath(home))) File.Delete(SessionsSchedule.LaunchAgentPath(home));
                 break;
             case DaemonScheduler.SchTasks:
@@ -532,7 +700,9 @@ public sealed class BrainSessionsUninstallCommand(SessionsRunner runner, IProces
                 break;
         }
 
-        AnsiConsole.MarkupLine("[green]Removed the scheduled tick.[/] The cache and the token stay; `forget` removes this machine's data on the server.");
+        foreach (var s in new[] { script, SessionsSchedule.WatchScriptPath(runner.BrainRoot) })
+            if (File.Exists(s)) File.Delete(s);
+        AnsiConsole.MarkupLine("[green]Removed from the scheduler.[/] The cache and the token stay; `forget` removes this machine's data on the server.");
         return 0;
     }
 }
@@ -551,7 +721,7 @@ public sealed class BrainSessionsStatusCommand(SessionsRunner runner, SessionsCl
         var cred = await token.ResolveAsync(settings.Token, allowLogin: false);
         var installed = BrainDaemonService.DetectScheduler() switch
         {
-            DaemonScheduler.Systemd => File.Exists(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + ".timer")),
+            DaemonScheduler.Systemd => File.Exists(SessionsSchedule.SystemdPath(home, SessionsSchedule.UnitName + ".service")),
             DaemonScheduler.Launchd => File.Exists(SessionsSchedule.LaunchAgentPath(home)),
             _ => File.Exists(SessionsSchedule.ScriptPath(runner.BrainRoot, OperatingSystem.IsWindows())),
         };
@@ -561,7 +731,12 @@ public sealed class BrainSessionsStatusCommand(SessionsRunner runner, SessionsCl
         t.AddRow("[grey]Machine[/]", cfg is null ? "[yellow]not connected[/]" : $"{Markup.Escape(cfg.Machine)} [grey]({Markup.Escape(cfg.Label)})[/]");
         t.AddRow("[grey]Server[/]", Markup.Escape(cfg?.Server ?? "-"));
         t.AddRow("[grey]Token[/]", cred is null ? "[yellow]none[/]" : Markup.Escape(cred.Origin));
-        t.AddRow("[grey]Schedule[/]", installed ? $"installed ({BrainDaemonService.DetectScheduler()}), every {Markup.Escape(cfg?.Interval ?? "5m")}" : "[yellow]not installed[/]");
+        var oldUnit = installed && !File.Exists(SessionsSchedule.WatchScriptPath(runner.BrainRoot))
+            && BrainDaemonService.DetectScheduler() is (DaemonScheduler.Systemd or DaemonScheduler.Launchd);
+        t.AddRow("[grey]Schedule[/]", installed
+            ? $"installed ({BrainDaemonService.DetectScheduler()}), every {Markup.Escape(cfg?.Interval ?? "5m")}"
+                + (oldUnit ? " [yellow]by an older pks: run `pks brain sessions install` again for live state and messages[/]" : "")
+            : "[yellow]not installed[/]");
         t.AddRow("[grey]Last tick[/]", When(st.LastTick));
         t.AddRow("[grey]Last upload[/]", When(st.LastPush));
         t.AddRow("[grey]Last error[/]", st.LastError is { Length: > 0 } e ? $"[yellow]{Markup.Escape(e)}[/]" : "-");

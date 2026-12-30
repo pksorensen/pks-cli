@@ -29,7 +29,7 @@ Every Claude Code session you run leaves a JSONL transcript on disk: your prompt
 - **Deterministic first.** Ingest, search, scan, conversation export, and commit planning read local files only. No model calls, no cost, no network.
 - **AI second, with a plan.** Extract, synth, wiki, and adr call a Claude-capable backend. Every one of them plans first — eligible items plus a cost and time estimate — before spending anything.
 - **Two storage layers.** Raw ingested data is global at `~/.pks-cli/brain/`. Generated artifacts are per-repo at `./.pks/brain/`.
-- **Local scope only.** Everything is scoped to one user's session logs and the current git repository. This is not a shared or team knowledge base.
+- **Local scope only.** Everything is scoped to one user's session logs and the current git repository. The exception is `pks brain sessions`, which uploads session metadata to your Tråde page once you connect it. This is not a shared or team knowledge base.
 
 ## What you get
 
@@ -51,7 +51,7 @@ The pipeline runs in five phases, each consuming the previous one's output. `ing
 
 ## Commands
 
-`init` · `ingest` · `extract` · `synth` · `wiki` · `adr` · `refresh` · `status` · `search` · `commit-plan` · `scan filepath` · `conversation` · `skill list` · `skill init` · `skill show`
+`init` · `ingest` · `extract` · `synth` · `wiki` · `adr` · `refresh` · `status` · `search` · `commit-plan` · `scan filepath` · `conversation` · `skill list` · `skill init` · `skill show` · `sessions`
 
 | Command | Phase | What it does |
 |---|---|---|
@@ -68,6 +68,7 @@ The pipeline runs in five phases, each consuming the previous one's output. `ing
 | [`pks brain scan filepath`](/tools/pks/brain/scan) | — | Finds every session whose tool calls touched a path. |
 | [`pks brain conversation`](/tools/pks/brain/conversation) | — | Exports one session as readable markdown. |
 | [`pks brain skill`](/tools/pks/brain/skill) | — | Lists, installs, and shows the editable prompts behind the AI phases. |
+| [`pks brain sessions`](/tools/pks/brain/sessions) | — | Keeps your private Tråde page current with this machine's sessions, and can receive messages from it. |
 
 For the full flag surface of every command in one place, read the [pks brain CLI reference](/tools/pks/brain/reference).
 

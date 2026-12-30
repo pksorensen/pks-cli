@@ -300,7 +300,7 @@ services.AddHttpClient<PKS.Infrastructure.Services.Brain.Wrapped.WrappedUploader
 // `pks brain sessions`: the Tråde slice/live/thumb uploads (a 5-minute tick).
 services.AddHttpClient<PKS.Infrastructure.Services.Brain.Sessions.SessionsClient>(c => c.Timeout = TimeSpan.FromMinutes(2));
 services.AddTransient<PKS.Commands.Brain.SessionsRunner>();
-// `pks brain sessions listen`: long-polls (≤ 25 s) for Tråde inbox messages.
+// The inbox part of `pks brain sessions watch`: long-polls (≤ 25 s) for Tråde messages.
 services.AddHttpClient(PKS.Commands.Brain.InboxRunner.HttpClientName, c => c.Timeout = TimeSpan.FromSeconds(60));
 services.AddTransient<PKS.Commands.Brain.InboxRunner>();
 // Talking to a receiver that is not agentics.dk: find the API from the host's
@@ -2369,30 +2369,30 @@ app.Configure(config =>
                 .WithDescription("Store the machine id and the sessions token from the Tråde page (token from stdin)")
                 .WithExample(["brain", "sessions", "connect", "--machine", "laptop-3f9a", "--label", "Laptop"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsWatchCommand>("watch")
-                .WithDescription("Tick in the foreground every few minutes (for boxes without a scheduler; run it in tmux)")
+                .WithDescription("Keep Tråde current: a tick every few minutes, open/closed within seconds, and messages from the page once `inbox connect` has run")
                 .WithExample(["brain", "sessions", "watch", "--interval", "5m"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsInstallCommand>("install")
-                .WithDescription("Schedule the tick every 5 minutes (systemd user timer, launchd, cron or Task Scheduler)")
+                .WithDescription("Keep `watch` running as a user service (systemd, launchd); with cron or Task Scheduler only a tick every 5 minutes")
                 .WithExample(["brain", "sessions", "install"])
                 .WithExample(["brain", "sessions", "install", "--dry-run"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsStatusCommand>("status")
                 .WithDescription("Machine, last tick, last error, token and counts")
                 .WithExample(["brain", "sessions", "status"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsUninstallCommand>("uninstall")
-                .WithDescription("Remove the scheduled tick")
+                .WithDescription("Remove the service or the scheduled tick")
                 .WithExample(["brain", "sessions", "uninstall"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsForgetCommand>("forget")
                 .WithDescription("Delete this machine's sessions on the server and clear the local cursor")
                 .WithExample(["brain", "sessions", "forget"]);
             sessions.AddCommand<PKS.Commands.Brain.BrainSessionsListenCommand>("listen")
-                .WithDescription("Receive messages sent from the Tråde page and write them into running Claude Code sessions this machine allows (foreground; run it in tmux)")
-                .WithExample(["brain", "sessions", "listen"]);
+                .WithDescription("Debugging: only the inbox part of `watch`")
+                .IsHidden();
             sessions.AddBranch<PKS.Commands.Brain.BrainSettings>("inbox", inbox =>
             {
                 inbox.SetDescription("Tråde inbox: let the Tråde page send messages to sessions on this machine. Off until you enable it here.");
                 inbox.AddCommand<PKS.Commands.Brain.BrainSessionsInboxConnectCommand>("connect")
-                    .WithDescription("Store the inbox token from the Tråde page (stdin), after checking it with the server")
-                    .WithExample(["brain", "sessions", "inbox", "connect", "--machine", "laptop-3f9a"]);
+                    .WithDescription("Store the inbox token from the Tråde page (stdin), after checking it with the server; --cwd also allows a folder's sessions")
+                    .WithExample(["brain", "sessions", "inbox", "connect", "--machine", "laptop-3f9a", "--cwd", "."]);
                 inbox.AddCommand<PKS.Commands.Brain.BrainSessionsInboxEnableCommand>("enable")
                     .WithDescription("Turn receiving on and allow sessions by working directory or id")
                     .WithExample(["brain", "sessions", "inbox", "enable", "--cwd", "/workspaces/havnen-app"]);
@@ -2406,7 +2406,7 @@ app.Configure(config =>
                     .WithDescription("Turn receiving off (the allow list is kept)")
                     .WithExample(["brain", "sessions", "inbox", "disable"]);
                 inbox.AddCommand<PKS.Commands.Brain.BrainSessionsInboxStatusCommand>("status")
-                    .WithDescription("Policy, inbox token, listener and the last message ids with their status")
+                    .WithDescription("Policy, inbox token, whether a running watch receives, and the last message ids with their status")
                     .WithExample(["brain", "sessions", "inbox", "status"]);
             });
         });

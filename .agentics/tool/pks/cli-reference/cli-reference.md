@@ -261,6 +261,7 @@ A personal knowledge base distilled from Claude Code session history. Detail: [p
 | `pks brain skill list` | Lists the five brain prompts and whether each resolves from the embedded default or a local override. |
 | `pks brain skill init` | Copies a brain prompt out to an editable file so the corresponding phase uses the customized version. |
 | `pks brain skill show` | Prints the currently resolved body of a named brain prompt. |
+| `pks brain sessions` | Keeps your private Tråde page current with this machine's sessions; `watch` also receives messages sent from the page. |
 
 ### pks marketplace
 

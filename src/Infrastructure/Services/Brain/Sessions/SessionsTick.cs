@@ -172,6 +172,8 @@ public sealed class SessionsTick(
                 facts.Add((d, src, row, inputs));
         }
 
+        // Only a read cache, so it is kept even when the upload fails: nothing is read twice.
+        store.SaveCursor(newCursor);
         res.Kept = facts.Count;
         var openIds = facts.Where(f => f.D.SourceKind == AsfSource.Claude && open.Contains(f.D.NativeSessionId))
             .Select(f => f.D.NativeSessionId).ToHashSet(StringComparer.Ordinal);
@@ -374,8 +376,19 @@ public sealed class SessionsTick(
         res.Slice = slice;
         res.SliceUnchanged = unchanged;
 
-        var liveBody = BuildLive(slice, openIds, previous);
-        res.Live = liveBody;
+        // Open now, not when the tick began: the live push has kept sending in between.
+        SessionsLive LiveNow()
+        {
+            var openNow = live.OpenSessions(o.ProcRoot);
+            var held = store.LoadServerState()?.Live.Last ?? [];
+            foreach (var f in facts.Where(f => f.D.SourceKind == AsfSource.Claude && openNow.Contains(f.D.NativeSessionId)))
+                held[f.D.NativeSessionId] = Math.Max(held.GetValueOrDefault(f.D.NativeSessionId), SessionLiveState.Mtime(f.D.SourcePath));
+            var body = BuildLive(slice, openNow, previous, held);
+            res.Live = body;
+            res.Open = body.Open.Count;
+            return body;
+        }
+
         res.ModelCalls = _calls;
 
         if (o.DryRun)
@@ -383,9 +396,8 @@ public sealed class SessionsTick(
             var dir = Path.Combine(store.Root, "dry-run");
             Directory.CreateDirectory(dir);
             await File.WriteAllTextAsync(Path.Combine(dir, "slice.json"), JsonSerializer.Serialize(slice, SessionsJson.Indented), ct);
-            await File.WriteAllTextAsync(Path.Combine(dir, "live.json"), JsonSerializer.Serialize(liveBody, SessionsJson.Indented), ct);
+            await File.WriteAllTextAsync(Path.Combine(dir, "live.json"), JsonSerializer.Serialize(LiveNow(), SessionsJson.Indented), ct);
             res.DryRunDir = dir;
-            store.SaveCursor(newCursor);
             return res;
         }
 
@@ -394,50 +406,69 @@ public sealed class SessionsTick(
         var up = client;
         var apiBase = o.ApiBase;
         var token = o.Token;
+        IReadOnlyList<(string Id, string Thh)> missingThumbs = [];
+        async Task PutSliceAsync()
+        {
+            store.ClearDiffBase(); // from here on the server may hold this slice
+            missingThumbs = (await up.PutSliceAsync(apiBase, o.Machine, JsonSerializer.Serialize(slice, SessionsJson.Options), token, ct)).MissingThumbs;
+            res.SlicePut = true;
+        }
+
+        Task<bool> PutLiveAsync() =>
+            up.PutLiveAsync(apiBase, o.Machine, JsonSerializer.Serialize(LiveNow(), SessionsJson.Options), token, ct);
+
+        if (!unchanged) await PutSliceAsync();
+
+        // The live push waits only for this part.
+        using (await store.UploadLockAsync(ct))
+        {
+            res.LivePut = await PutLiveAsync();
+            if (!res.LivePut)
+            {
+                // 404 no_slice: the server lost the slice although bundle.json says it has it.
+                // Re-send it now and retry live once; if that still fails, drop the diff base.
+                store.ClearBundle();
+                if (unchanged)
+                {
+                    await PutSliceAsync();
+                    res.LivePut = await PutLiveAsync();
+                }
+            }
+
+            if (res.LivePut)
+            {
+                store.SaveServerState(new SessionsServerState
+                {
+                    Slice = slice.Sessions.ToDictionary(s => s.Id, s => s.Last, StringComparer.Ordinal),
+                    Live = res.Live,
+                });
+            }
+        }
+
+        if (!res.SlicePut) return res;
+
         // bundle.json is the diff base for the next tick, so it is written only once the
         // server holds the whole slice: every picture it asked for delivered. Otherwise
         // the next tick sees a difference and PUTs the slice again, which is the only
         // way the server reports missingThumbs.
-        async Task PushSliceAsync()
+        var allThumbs = true;
+        foreach (var (id, thh) in missingThumbs)
         {
-            var put = await up.PutSliceAsync(apiBase, o.Machine, JsonSerializer.Serialize(slice, SessionsJson.Options), token, ct);
-            res.SlicePut = true;
-            var allThumbs = true;
-            foreach (var (id, thh) in put.MissingThumbs)
+            if (!thumbs.TryGetValue(id, out var t) || t.Thh != thh || !File.Exists(t.Path)) continue;
+            try
             {
-                if (!thumbs.TryGetValue(id, out var t) || t.Thh != thh || !File.Exists(t.Path)) continue;
-                try
-                {
-                    await up.PutThumbAsync(apiBase, o.Machine, id, await File.ReadAllBytesAsync(t.Path, ct), token, ct);
-                    res.ThumbsSent++;
-                }
-                catch (Exception ex) when (ex is SessionsServerException or HttpRequestException
-                                           || (ex is TaskCanceledException && !ct.IsCancellationRequested))
-                {
-                    allThumbs = false;
-                    res.Problems.Add($"thumb {id}: {First(ex.Message)}");
-                }
+                await up.PutThumbAsync(apiBase, o.Machine, id, await File.ReadAllBytesAsync(t.Path, ct), token, ct);
+                res.ThumbsSent++;
             }
-            if (allThumbs) store.SaveBundle(slice);
-            else store.ClearBundle();
-        }
-
-        if (!unchanged) await PushSliceAsync();
-
-        res.LivePut = await up.PutLiveAsync(apiBase, o.Machine, JsonSerializer.Serialize(liveBody, SessionsJson.Options), token, ct);
-        if (!res.LivePut)
-        {
-            // 404 no_slice: the server lost the slice although bundle.json says it has it.
-            // Re-send it now and retry live once; if that still fails, drop the diff base.
-            store.ClearBundle();
-            if (unchanged)
+            catch (Exception ex) when (ex is SessionsServerException or HttpRequestException
+                                       || (ex is TaskCanceledException && !ct.IsCancellationRequested))
             {
-                await PushSliceAsync();
-                res.LivePut = await up.PutLiveAsync(apiBase, o.Machine, JsonSerializer.Serialize(liveBody, SessionsJson.Options), token, ct);
-                if (!res.LivePut) store.ClearBundle();
+                allThumbs = false;
+                res.Problems.Add($"thumb {id}: {First(ex.Message)}");
             }
         }
-        store.SaveCursor(newCursor);
+
+        if (allThumbs && res.LivePut) store.SaveBundle(slice);
         return res;
     }
 
@@ -445,18 +476,21 @@ public sealed class SessionsTick(
         WrappedPrompts.Hash(SummaryVersion, row.Prompts.ToString(System.Globalization.CultureInfo.InvariantCulture),
             row.Last.ToString(System.Globalization.CultureInfo.InvariantCulture));
 
-    /// Open ids, and `last` for open sessions and for any whose `last` moved
-    /// since the slice the server holds. Capped well under 64 KB.
-    public static SessionsLive BuildLive(SessionsSlice slice, IReadOnlySet<string> openIds, SessionsSlice? previous)
+    /// Open ids, and `last` for open sessions, for any whose `last` moved since the slice the
+    /// server holds, and for any later than the slice says in <paramref name="held"/> (what the
+    /// live push sends too, so the two never move it back and forth). Capped well under 64 KB.
+    public static SessionsLive BuildLive(SessionsSlice slice, IReadOnlySet<string> openIds, SessionsSlice? previous,
+        IReadOnlyDictionary<string, long>? held = null)
     {
         var prevLast = previous?.Sessions.ToDictionary(s => s.Id, s => s.Last, StringComparer.Ordinal)
             ?? new Dictionary<string, long>(StringComparer.Ordinal);
         var live = new SessionsLive();
-        foreach (var s in slice.Sessions)
+        foreach (var s in slice.Sessions.OrderByDescending(s => openIds.Contains(s.Id)))
         {
+            var last = Math.Max(s.Last, held?.GetValueOrDefault(s.Id) ?? 0);
             if (openIds.Contains(s.Id)) live.Open.Add(s.Id);
-            if ((openIds.Contains(s.Id) || !prevLast.TryGetValue(s.Id, out var pl) || pl != s.Last) && live.Last.Count < 600)
-                live.Last[s.Id] = s.Last;
+            if ((openIds.Contains(s.Id) || last > s.Last || !prevLast.TryGetValue(s.Id, out var pl) || pl != s.Last) && live.Last.Count < 600)
+                live.Last[s.Id] = last;
         }
 
         return live;
