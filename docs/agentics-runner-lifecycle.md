@@ -90,8 +90,11 @@ everything the job starts gets it as `AGENTICS_TOKEN`. The runner keeps its regi
 its own calls: polling, claiming, reporting, the chat channel. A platform that does not know the
 request answers without one; jobs then get the runner's token as before, and the runner says so once.
 
-A job that answers a chat is the exception. Its vibecast opens the chat channel, which takes only a
-runner's token, so such a job does not ask for one and gets the runner's.
+**Chat sessions are not covered yet.** The vibecast in a job that answers a chat opens the chat
+channel itself, and the channel takes only a runner's token. Such a job (`chat-session:v1`) does not
+ask for a token of its own: its container holds the runner's registration token, which is good for
+the whole project and does not stop working when the job ends. This can change once the platform
+lets a job's token open that job's own channel.
 
 The token stops working when the job ends. A new job in the same warm container starts a new
 vibecast with a new token. A thread's worker does not use it: it has the token of its wake-grant.
