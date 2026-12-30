@@ -49,6 +49,18 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.54.0](https://github.com/pksorensen/pks-cli/compare/v7.53.1...v7.54.0) (2026-12-30)
+
+
+### Features
+
+* **runner:** stream a code step's output to the job's build log while it runs ([dde244f](https://github.com/pksorensen/pks-cli/commit/dde244f47f8397f4a5d5959e68c7469866c38fa6))
+
+
+### Bug Fixes
+
+* **runner:** keep æ, ø, å whole when container output is read in pieces ([cf45286](https://github.com/pksorensen/pks-cli/commit/cf452862917ce04c5c083ff24fee5bc52f4a0a69))
+
 ## [7.53.1](https://github.com/pksorensen/pks-cli/compare/v7.53.0...v7.53.1) (2026-12-30)
 
 
