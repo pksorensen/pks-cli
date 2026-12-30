@@ -39,11 +39,8 @@ public static partial class DevcontainerHostAccess
         }
         catch (JsonException)
         {
-            // The devcontainer CLI forgives more than this parser, so the file may still work.
-            if (MentionsTheHost().IsMatch(devcontainerJson))
-                refused.Add("the file is not valid JSON and names docker's socket or a privileged container");
-            else
-                noted.Add("the file is not valid JSON, so it could not be checked");
+            // The devcontainer CLI forgives more than this parser, so what cannot be read here could still start.
+            refused.Add("the file is not valid JSON, so it cannot be checked");
             return new Verdict(refused, noted);
         }
 
@@ -96,8 +93,8 @@ public static partial class DevcontainerHostAccess
 
     /// <summary>The message a refused job ends with.</summary>
     public static string Explain(IEnumerable<string> refused) =>
-        "This project's devcontainer.json asks for access to the runner's own machine, so the job was not started: "
-        + string.Join("; ", refused) + ". Remove it from .devcontainer/devcontainer.json and run the job again.";
+        "The job was not started, because a job may not get access to the runner's own machine. In this project's devcontainer.json: "
+        + string.Join("; ", refused) + ". Correct .devcontainer/devcontainer.json and run the job again.";
 
     private static void CheckRunArgs(List<string> raw, List<string> refused, List<string> noted)
     {
@@ -264,7 +261,4 @@ public static partial class DevcontainerHostAccess
 
     [GeneratedRegex(@"docker-(outside-of|from)-docker", RegexOptions.IgnoreCase)]
     private static partial Regex HostDockerFeature();
-
-    [GeneratedRegex(@"docker\.sock|--privileged|""privileged""\s*:\s*true|docker-(outside-of|from)-docker", RegexOptions.IgnoreCase)]
-    private static partial Regex MentionsTheHost();
 }

@@ -604,6 +604,12 @@ public partial class AgenticsRunnerRunCommand
 
     private int _saidNoPlatformToken;
 
+    /// <summary>
+    /// A job that answers a chat keeps the runner's token: vibecast opens the chat channel from inside
+    /// the job, and the platform takes only a runner's token there.
+    /// </summary>
+    private static bool UsesPlatformToken(RunnerJob job) => !job.IsChatSession;
+
     /// <summary>The job's token from a claim answer. Says once per runner start that there is none.</summary>
     internal string? ReadPlatformToken(JsonElement claim)
     {

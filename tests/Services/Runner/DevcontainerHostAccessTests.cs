@@ -113,14 +113,13 @@ public sealed class DevcontainerHostAccessTests
     [Theory]
     [InlineData("""{"privileged":true}""")]
     [InlineData("""{"features":{"ghcr.io/devcontainers/features/docker-outside-of-docker:1":{}}}""")]
-    [InlineData("""{"mounts": ["source=/var/run/docker.sock"], broken""")]
+    [InlineData("{ broken")]
     [InlineData("""{"workspaceMount":"type=bind,source=/,target=/workspaces/x"}""")]
     [InlineData("""{"build":{"options":["--network=host"]}}""")]
     public void TheOtherWaysToAskAreRefused(string json) => DevcontainerHostAccess.Check(json).Refused.Should().ContainSingle();
 
     [Theory]
     [InlineData("""{"privileged":false}""")]
-    [InlineData("{ broken")]
     [InlineData("[]")]
     [InlineData("""{"mounts":null,"runArgs":"--init","features":[]}""")]
     [InlineData("""{"dockerComposeFile":"compose.yml"}""")]

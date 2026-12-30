@@ -3707,7 +3707,9 @@ DEVCONTAINER_EOF";
                     var outputBuilder = new StringBuilder();
                     var errorBuilder = new StringBuilder();
                     await ReadOutputToEndAsync(logStream, outputBuilder, errorBuilder, CancellationToken.None);
-                    logText = (outputBuilder + "\n" + errorBuilder).Trim();
+                    // Git may repeat the address, and the message ends in the job's log.
+                    logText = System.Text.RegularExpressions.Regex.Replace(
+                        (outputBuilder + "\n" + errorBuilder).Trim(), @"(https?://)[^/@\s]+@", "$1***@");
                 }
                 catch { /* log capture is best-effort */ }
 

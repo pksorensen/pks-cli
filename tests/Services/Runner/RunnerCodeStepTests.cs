@@ -126,7 +126,7 @@ public class RunnerCodeStepTests : IDisposable
         var caps = await Caps(CreateCommand(dockerAvailable: true), inProcess: false,
             profile: new List<string> { "code-step:v1" });
 
-        caps.Should().Equal("code-step:v1");
+        caps.Should().Equal("code-step:v1", "job-token:v1");
     }
 
     // ── wire contract ────────────────────────────────────────────────────────────────────
@@ -619,7 +619,7 @@ public class RunnerCodeStepTests : IDisposable
 
     // ── the whole step, with the container played by a mock ──────────────────────────────
 
-    private sealed class StepPlatform(string definitionJson, string? jobToken) : HttpMessageHandler
+    private sealed class StepPlatform(string definitionJson, string? jobToken, string? alsoNeeds = null) : HttpMessageHandler
     {
         public ConcurrentQueue<string> Patches { get; } = new();
         public ConcurrentQueue<string> Claims { get; } = new();
@@ -650,7 +650,7 @@ public class RunnerCodeStepTests : IDisposable
             // The queue names the job only; what it runs comes with the claim.
             var json = request.RequestUri!.AbsolutePath switch
             {
-                var p when p.EndsWith("/runners/jobs") => """{"jobs":[{"id":"job-0123456789","runId":"r1","needs":["code-step:v1"]}]}""",
+                var p when p.EndsWith("/runners/jobs") => $$"""{"jobs":[{"id":"job-0123456789","runId":"r1","needs":["code-step:v1","{{alsoNeeds}}"]}]}""",
                 var p when p.EndsWith("/generate-jitconfig") => "{\"runId\":\"r1\"," + (jobToken is null ? "" : $"\"jobToken\":\"{jobToken}\",") + "\"job\":{\"agentDefinition\":" + definitionJson + "}}",
                 _ => "{}",
             };
@@ -783,6 +783,17 @@ public class RunnerCodeStepTests : IDisposable
 
     [Fact]
     [Trait("Category", "Core")]
+    public async Task AJobThatAnswersAChat_DoesNotAskForAToken_AndKeepsTheRunners()
+    {
+        var platform = new StepPlatform(PlainStep, "rnt_job_j1_ab", alsoNeeds: "chat-session:v1");
+        var (script, _, _) = await RunStepOnAsync(platform);
+
+        platform.Claims.Should().ContainSingle().Which.Should().Contain("\"jobToken\":false");
+        script.Should().Contain("export AGENTICS_TOKEN='run'\\''tok'\n");
+    }
+
+    [Fact]
+    [Trait("Category", "Core")]
     public async Task Step_WhoseDevcontainerIsRefused_EndsWithTheReason()
     {
         var reason = DevcontainerHostAccess.Explain(["docker's socket on the host"]);
@@ -790,7 +801,7 @@ public class RunnerCodeStepTests : IDisposable
             spawned: new DevcontainerSpawnResult { Success = false, Message = reason });
 
         script.Should().BeNull();
-        completion.Should().Contain("\"failure\"").And.Contain("asks for access to the runner").And.Contain("socket on the host");
+        completion.Should().Contain("\"failure\"").And.Contain("may not get access to the runner").And.Contain("socket on the host");
     }
 
     [Fact]

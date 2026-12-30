@@ -1558,7 +1558,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 || (c is CodeStepCapability or ThreadTurnsCapability && capabilityOverride.Contains("alp_operator", StringComparer.OrdinalIgnoreCase))).ToList();
 
         // Not the operator's choice: it only says how a job this runner starts gets its token.
-        if (caps.Contains("alp_operator") || caps.Contains(ChatSessionCapability) || caps.Contains(DevAgentSessionCapability))
+        if (caps.Any(c => c is "alp_operator" or CodeStepCapability or ThreadTurnsCapability or DevAgentSessionCapability))
             caps.Add(PlatformJobToken.Capability);
 
         // mcp_task (customers/famai/docs/mcp-task-protocol.md): mcp-task:v1 + mcp-server:<name> only
@@ -2043,7 +2043,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         _console.MarkupLine($"[cyan]Claiming job {job.Id}...[/]");
         var claimResp = await client.PostAsJsonAsync(
             $"{baseUrl}/runners/generate-jitconfig",
-            new { jobId = job.Id, name = registration.Name ?? "spawn-runner", jobToken = true },
+            new { jobId = job.Id, name = registration.Name ?? "spawn-runner", jobToken = UsesPlatformToken(job) },
             ct);
 
         if (!claimResp.IsSuccessStatusCode)
@@ -2056,7 +2056,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
         var runId = ctx.RunId = claimData.GetProperty("runId").GetString()!;
         ctx.ClaimData = claimData;
-        ctx.PlatformToken = ReadPlatformToken(claimData);
+        ctx.PlatformToken = UsesPlatformToken(job) ? ReadPlatformToken(claimData) : null;
         _jobNotes?.Claimed(job.Id, runId, job.AgentDef?.TaskId);
 
         // 2. Check for a warm container via Docker labels (survives pks-cli restarts).
@@ -5795,13 +5795,13 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             _console.MarkupLine($"[cyan]InProcess: claiming job {job.Id}...[/]");
             var claimResponse = await client.PostAsJsonAsync(
                 $"{baseUrl}/runners/generate-jitconfig",
-                new { jobId = job.Id, name = "inprocess-runner", jobToken = true },
+                new { jobId = job.Id, name = "inprocess-runner", jobToken = UsesPlatformToken(job) },
                 ct);
             claimResponse.EnsureSuccessStatusCode();
             var claimJson = await claimResponse.Content.ReadAsStringAsync(ct);
             var claimData = JsonSerializer.Deserialize<JsonElement>(claimJson, JsonOptions);
             runId = claimData.GetProperty("runId").GetString()!;
-            agenticsToken = ReadPlatformToken(claimData) ?? registration.Token;
+            agenticsToken = (UsesPlatformToken(job) ? ReadPlatformToken(claimData) : null) ?? registration.Token;
             claimSpan?.SetTag("run_id", runId);
             claimSpan?.SetTag("job_id", job.Id);
         }
