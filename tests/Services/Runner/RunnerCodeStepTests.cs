@@ -623,9 +623,21 @@ public class RunnerCodeStepTests : IDisposable
     {
         public ConcurrentQueue<string> Patches { get; } = new();
 
+        /// <summary>Everything the job posted, in order: <c>logs:&lt;chunk&gt;</c>, <c>progress:&lt;json&gt;</c>, <c>patch:&lt;json&gt;</c>.</summary>
+        public ConcurrentQueue<string> Posts { get; } = new();
+
         protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken ct)
         {
-            if (request.Method == HttpMethod.Patch) Patches.Enqueue(await request.Content!.ReadAsStringAsync(ct));
+            if (request.Method == HttpMethod.Patch)
+            {
+                var patch = await request.Content!.ReadAsStringAsync(ct);
+                Patches.Enqueue(patch);
+                Posts.Enqueue("patch:" + patch);
+            }
+            else if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/logs"))
+                Posts.Enqueue("logs:" + await request.Content!.ReadAsStringAsync(ct));
+            else if (request.Method == HttpMethod.Post && request.RequestUri!.AbsolutePath.EndsWith("/progress"))
+                Posts.Enqueue("progress:" + await request.Content!.ReadAsStringAsync(ct));
             // The queue names the job only; what it runs comes with the claim.
             var json = request.RequestUri!.AbsolutePath switch
             {
@@ -639,12 +651,25 @@ public class RunnerCodeStepTests : IDisposable
 
     private static async Task<(string? Script, string Completion)> RunStepAsync(string definitionJson, string? foundryResource, string? modelProjects = "*")
     {
+        var (script, completion, _) = await RunStepWithPostsAsync(definitionJson, foundryResource, modelProjects);
+        return (script, completion);
+    }
+
+    /// <summary>The step's own exec (the one wrapped in <c>timeout</c>) writes <paramref name="stepOutput"/> and exits <paramref name="stepExit"/>.</summary>
+    private static async Task<(string? Script, string Completion, string[] Posts)> RunStepWithPostsAsync(
+        string definitionJson, string? foundryResource, string? modelProjects = "*", string[]? stepOutput = null, int stepExit = 0)
+    {
         string? script = null;
         var spawner = new Mock<IDevcontainerSpawnerService>();
         spawner.Setup(x => x.SpawnLocalAsync(It.IsAny<DevcontainerSpawnOptions>(), It.IsAny<Action<string>?>(), It.IsAny<CancellationToken>()))
             .ReturnsAsync(new DevcontainerSpawnResult { Success = true, ContainerId = "0123456789abcdef", RemoteUser = "node" });
         spawner.Setup(x => x.ExecInContainerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string?>(), It.IsAny<int>(), It.IsAny<Action<string>?>(), It.IsAny<string?>()))
-            .ReturnsAsync((true, "/home/node", "", 0));
+            .Returns((string _, string cmd, string? _, int _, Action<string>? onOutput, string? _) =>
+            {
+                if (!cmd.Contains("timeout -k")) return Task.FromResult((true, "/home/node", "", 0));
+                foreach (var chunk in stepOutput ?? []) onOutput?.Invoke(chunk);
+                return Task.FromResult((stepExit == 0, string.Concat(stepOutput ?? []), "", stepExit));
+            });
         spawner.Setup(x => x.CopyFileToContainerAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<byte[]>(), It.IsAny<int>(), It.IsAny<CancellationToken>()))
             .Callback((string _, string path, byte[] content, int _, CancellationToken _) => { if (path.EndsWith("/run.sh")) script = Encoding.UTF8.GetString(content); })
             .Returns(Task.CompletedTask);
@@ -659,7 +684,58 @@ public class RunnerCodeStepTests : IDisposable
             new GitCredentialServer(new Mock<IGitHubAuthenticationService>().Object, Guid.NewGuid().ToString("n")[..8]),
             null, null, "m", false, CancellationToken.None);
 
-        return (script, platform.Patches.Single(p => p.Contains("\"completionReason\"")));
+        return (script, platform.Patches.Single(p => p.Contains("\"completionReason\"")), [.. platform.Posts]);
+    }
+
+    [Fact]
+    public async Task Step_StreamsItsOutputToTheBuildLog_BetweenAStartAndAnEndProgressEntry()
+    {
+        var (_, completion, posts) = await RunStepWithPostsAsync(
+            """{"jobType":"code_step","taskId":"t1","codeStepPayload":{"command":"tools/finish.sh"}}""", null,
+            stepOutput: ["venter: checks 1/3\n", "venter: checks 3/3\n"], stepExit: 3);
+
+        completion.Should().Contain("\"failure\"").And.Contain("exit 3");
+        var started = Array.FindIndex(posts, p => p.StartsWith("progress:") && p.Contains("\"code_step\"") && p.Contains("running: tools/finish.sh"));
+        var logs = Array.FindIndex(posts, p => p.StartsWith("logs:"));
+        var ended = Array.FindIndex(posts, p => p.StartsWith("progress:") && p.Contains("\"code_step\"") && p.Contains("exit 3"));
+        var concluded = Array.FindIndex(posts, p => p.StartsWith("patch:") && p.Contains("\"completionReason\""));
+        started.Should().BeGreaterThanOrEqualTo(0);
+        logs.Should().BeGreaterThan(started);
+        ended.Should().BeGreaterThan(logs);
+        concluded.Should().BeGreaterThan(ended);
+        string.Concat(posts.Where(p => p.StartsWith("logs:")).Select(p => p["logs:".Length..]))
+            .Should().Be("venter: checks 1/3\nventer: checks 3/3\n");
+        posts.Should().NotContain(p => p.Contains("AGENTICS_"));
+    }
+
+    [Fact]
+    public async Task Step_ThatNeverRan_PostsNoCodeStepProgress()
+    {
+        var (_, _, posts) = await RunStepWithPostsAsync(
+            """{"jobType":"code_step","taskId":"t1","codeStepPayload":{"command":"./lav.sh","models":true}}""", null);
+
+        posts.Should().NotContain(p => p.Contains("\"code_step\"")).And.NotContain(p => p.StartsWith("logs:"));
+    }
+
+    [Theory]
+    [InlineData("tools/finish.sh", "running: tools/finish.sh")]
+    [InlineData("  a\nb  ", "running: a b")]
+    public void StartedMessage_IsTheCommandOnOneLine(string command, string expected) =>
+        AgenticsRunnerRunCommand.CodeStepStartedMessage(command).Should().Be(expected);
+
+    [Fact]
+    public void StartedMessage_CutsTheCommandAt120Chars() =>
+        AgenticsRunnerRunCommand.CodeStepStartedMessage(new string('x', 300))
+            .Should().Be("running: " + new string('x', 120) + "…");
+
+    [Fact]
+    public void FinishedMessage_IsTheExitLine_WithTheTimeoutWhenThereIsOne()
+    {
+        AgenticsRunnerRunCommand.CodeStepFinishedMessage(
+            AgenticsRunnerRunCommand.FormatCodeStepCompletion(0, "ok").Logs).Should().Be("exit 0");
+        AgenticsRunnerRunCommand.CodeStepFinishedMessage(
+            AgenticsRunnerRunCommand.FormatCodeStepCompletion(124, "x", timedOut: true, timeoutSeconds: 60).Logs)
+            .Should().Be("exit 124 (timed out after 60s)");
     }
 
     [Fact]

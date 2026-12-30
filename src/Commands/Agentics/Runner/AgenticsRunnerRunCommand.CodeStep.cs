@@ -337,6 +337,7 @@ public partial class AgenticsRunnerRunCommand
             return;
         }
         (string Conclusion, string Logs) completion;
+        var stepRan = false;
         try
         {
             var workspaceFolder = $"/workspaces/{container.SpawnOptions!.ProjectName}";
@@ -392,13 +393,31 @@ public partial class AgenticsRunnerRunCommand
             // only stops reading, so it is set a little later as a backstop. 2>&1 keeps stdout and
             // stderr in one ordered stream.
             var quotedScript = ShellSingleQuote(scriptPath);
+            await PostCodeStepProgressAsync(client, baseUrl, runId, job.Id, CodeStepStartedMessage(payload.Command));
+            stepRan = true;
+            // The output also goes to the job's build log while the step runs, so a long step is
+            // not a silent card. Completion below is unchanged: it still carries the tail.
+            var jobId = job.Id;
+            await using var liveLog = new CodeStepLogStreamer(
+                (chunk, postCt) => PostCodeStepLogChunkAsync(client, baseUrl, runId, jobId, chunk, postCt),
+                reason => _console.MarkupLine($"[dim]code_step {jobId.EscapeMarkup()}: build log chunk dropped ({reason.EscapeMarkup()})[/]"));
+            liveLog.Start();
             var stopwatch = System.Diagnostics.Stopwatch.StartNew();
-            var exec = await _spawnerService.ExecInContainerAsync(containerId,
-                $"if command -v timeout >/dev/null 2>&1; then timeout -k 10 {timeoutSeconds} bash {quotedScript}; else bash {quotedScript}; fi 2>&1",
-                workingDir: workspaceFolder,
-                timeoutSeconds: timeoutSeconds + 30,
-                user: agentUser);
-            stopwatch.Stop();
+            (bool Success, string Output, string Error, int ExitCode) exec;
+            try
+            {
+                exec = await _spawnerService.ExecInContainerAsync(containerId,
+                    $"if command -v timeout >/dev/null 2>&1; then timeout -k 10 {timeoutSeconds} bash {quotedScript}; else bash {quotedScript}; fi 2>&1",
+                    workingDir: workspaceFolder,
+                    timeoutSeconds: timeoutSeconds + 30,
+                    onOutput: liveLog.Append,
+                    user: agentUser);
+            }
+            finally
+            {
+                stopwatch.Stop();
+                await liveLog.CompleteAsync();
+            }
 
             var output = exec.Output + (string.IsNullOrEmpty(exec.Error) ? "" : "\n" + exec.Error);
             var hostTimedOut = exec.ExitCode == -1 && exec.Error.Contains("timed out", StringComparison.OrdinalIgnoreCase);
@@ -442,9 +461,60 @@ public partial class AgenticsRunnerRunCommand
             }
         }
 
+        if (stepRan)
+            await PostCodeStepProgressAsync(client, baseUrl, runId, job.Id, CodeStepFinishedMessage(completion.Logs));
         await ConcludeCodeStepAsync(client, baseUrl, runId, registration, job.Id, completion);
         // The container itself is left warm, exactly like an agent job's (ADR 0002/0003); the
         // reaper and `pks agentics runner cleanup` own its removal.
+    }
+
+    /// <summary>Progress stage a code step reports when it starts and when it ends.</summary>
+    internal const string CodeStepProgressStage = "code_step";
+
+    internal const int CodeStepProgressCommandChars = 120;
+
+    /// <summary>
+    /// <c>running: &lt;command&gt;</c>, the command cut to <see cref="CodeStepProgressCommandChars"/>. Only the
+    /// station's own command, never the script around it, which carries the job's tokens.
+    /// </summary>
+    internal static string CodeStepStartedMessage(string command)
+    {
+        var oneLine = command.Trim().ReplaceLineEndings(" ");
+        return "running: " + (oneLine.Length > CodeStepProgressCommandChars
+            ? oneLine[..CodeStepProgressCommandChars] + "…"
+            : oneLine);
+    }
+
+    /// <summary>The first line of the completion logs: <c>exit &lt;code&gt;</c>, plus the timeout when there was one.</summary>
+    internal static string CodeStepFinishedMessage(string completionLogs)
+    {
+        var lines = completionLogs.Split('\n');
+        return lines.Length > 1 && lines[1].StartsWith("timed out after ", StringComparison.Ordinal)
+            ? $"{lines[0]} ({lines[1]})"
+            : lines[0];
+    }
+
+    /// <summary>One progress entry, bounded so a slow platform cannot hold the step up.</summary>
+    private async Task PostCodeStepProgressAsync(HttpClient client, string baseUrl, string runId, string jobId, string message)
+    {
+        using var cts = new CancellationTokenSource(CodeStepLogStreamer.DefaultPostTimeout);
+        await PostJobProgressAsync(client, baseUrl, runId, jobId, CodeStepProgressStage, message, cts.Token);
+    }
+
+    /// <summary>
+    /// One build-log chunk to the same endpoint the provisioning tailer uses. Throws on a non-2xx, so
+    /// <see cref="CodeStepLogStreamer"/> reports the chunk as dropped.
+    /// </summary>
+    private static async Task PostCodeStepLogChunkAsync(
+        HttpClient client, string baseUrl, string runId, string jobId, string chunk, CancellationToken ct)
+    {
+        using var msg = new HttpRequestMessage(HttpMethod.Post, $"{baseUrl}/runs/{runId}/jobs/{jobId}/logs")
+        {
+            Content = new StringContent(chunk, Encoding.UTF8, "text/plain"),
+        };
+        using var resp = await client.SendAsync(msg, ct);
+        if (!resp.IsSuccessStatusCode)
+            throw new HttpRequestException($"POST logs returned {(int)resp.StatusCode}");
     }
 
     private async Task ConcludeCodeStepAsync(
