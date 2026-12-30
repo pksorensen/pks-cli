@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.50.0](https://github.com/pksorensen/pks-cli/compare/v7.49.0...v7.50.0) (2026-12-30)
+
+
+### Features
+
+* **wsl:** ask in Danish, and let a failed Claude sign-in be tried again ([ad4804a](https://github.com/pksorensen/pks-cli/commit/ad4804aa973f5ed886fdccd8f03e2fdc3db8cb4d))
+
 ## [7.49.0](https://github.com/pksorensen/pks-cli/compare/v7.48.0...v7.49.0) (2026-12-29)
 
 
