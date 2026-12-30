@@ -7916,7 +7916,9 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             return SecretValue.From(token.Token);
         }
 
-        var storedToken = await _githubAuth.GetStoredTokenAsync();
+        // The same refresh the credential socket does: this token is embedded in the clone URL, so
+        // an expired one fails the job before a single credential request reaches the socket.
+        var storedToken = await credentialServer.GetFreshOperatorTokenAsync("github.com");
         return storedToken?.AccessToken ?? SecretValue.None;
     }
 

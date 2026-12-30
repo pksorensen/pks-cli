@@ -71,4 +71,109 @@ public class GitCredentialServerTests
 
         response.StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
     }
+
+    private static async Task<HttpResponseMessage> AskAsync(Mock<IGitHubAuthenticationService> auth)
+    {
+        await using var server = new GitCredentialServer(auth.Object, $"test-{Guid.NewGuid():N}");
+        await server.StartAsync();
+        using var client = ClientFor(server.SocketPath);
+        return await client.GetAsync("/git-credential?host=github.com");
+    }
+
+    private static async Task<string?> PasswordOf(HttpResponseMessage response) =>
+        JsonDocument.Parse(await response.Content.ReadAsStringAsync()).RootElement.GetProperty("password").GetString();
+
+    private static GitHubStoredToken AppUserToken(string value, TimeSpan expiresIn) => new()
+    {
+        AccessToken = SecretValue.From(value),
+        RefreshToken = SecretValue.From("ghr_refresh"),
+        IsValid = true,
+        ExpiresAt = DateTime.UtcNow + expiresIn
+    };
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task RefreshesAnExpiredAppUserToken_BeforeServingIt()
+    {
+        // GitHub App user tokens live eight hours. Serving the stored one past that made every clone
+        // fail with "Invalid username or token" from the ninth hour after the operator's login.
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_expired", TimeSpan.FromHours(-20)));
+        auth.Setup(a => a.RefreshTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_fresh", TimeSpan.FromHours(8)));
+
+        var response = await AskAsync(auth);
+
+        response.StatusCode.Should().Be(HttpStatusCode.OK);
+        (await PasswordOf(response)).Should().Be("ghu_fresh");
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task RefreshesATokenAboutToExpire()
+    {
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_old", TimeSpan.FromMinutes(3)));
+        auth.Setup(a => a.RefreshTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_fresh", TimeSpan.FromHours(8)));
+
+        (await PasswordOf(await AskAsync(auth))).Should().Be("ghu_fresh");
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task DoesNotRefreshATokenWithTimeLeft()
+    {
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_valid", TimeSpan.FromHours(5)));
+
+        (await PasswordOf(await AskAsync(auth))).Should().Be("ghu_valid");
+        auth.Verify(a => a.RefreshTokenAsync(It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task DoesNotRefreshATokenWithoutExpiry()
+    {
+        // A PAT or a classic OAuth token records no expiry and has nothing to refresh with.
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(new GitHubStoredToken { AccessToken = SecretValue.From("gho_classic"), IsValid = true });
+
+        (await PasswordOf(await AskAsync(auth))).Should().Be("gho_classic");
+        auth.Verify(a => a.RefreshTokenAsync(It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task ExpiredAndUnrefreshable_IsUnavailable_NotADeadToken()
+    {
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_expired", TimeSpan.FromHours(-1)));
+        auth.Setup(a => a.RefreshTokenAsync(It.IsAny<string?>())).ReturnsAsync((GitHubStoredToken?)null);
+
+        (await AskAsync(auth)).StatusCode.Should().Be(HttpStatusCode.ServiceUnavailable);
+    }
+
+    [Fact]
+    [Trait("Category", "Unit")]
+    [Trait("Speed", "Medium")]
+    public async Task NearlyExpiredAndRefreshFails_StillServesTheCurrentToken()
+    {
+        var auth = new Mock<IGitHubAuthenticationService>();
+        auth.Setup(a => a.GetStoredTokenAsync(It.IsAny<string?>()))
+            .ReturnsAsync(AppUserToken("ghu_still_good", TimeSpan.FromMinutes(4)));
+        auth.Setup(a => a.RefreshTokenAsync(It.IsAny<string?>())).ReturnsAsync((GitHubStoredToken?)null);
+
+        (await PasswordOf(await AskAsync(auth))).Should().Be("ghu_still_good");
+    }
 }
