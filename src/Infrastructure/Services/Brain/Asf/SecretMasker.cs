@@ -58,6 +58,8 @@ public sealed class SecretMasker : ISecretMasker
         new(@"\b(pypi-[\w]{20,})\b", Opts),
 
         // Runner tokens (agentic runner registration) and brain upload tokens
+        // A job's own token carries the job's id, which has hyphens
+        new(@"\b(rnt_job_[\w-]{20,})\b", Opts),
         new(@"\b(rnt_[\w]{20,})\b", Opts),
         new(@"\b(bkt_[\w]{20,})\b", Opts),
 

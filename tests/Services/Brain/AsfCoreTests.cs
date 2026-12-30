@@ -114,6 +114,15 @@ public class SecretMaskerTests
     }
 
     [Fact]
+    [Trait("Category", "Core")]
+    public void MasksTheWholeOfAJobsOwnToken()
+    {
+        var token = $"rnt_job_0f8fad5b-d9cb-469f-a165-70867728950e_{new string('a', 64)}";
+
+        Masker.Mask($"value {token} end").Should().Be($"value {SecretMasker.Mask4} end");
+    }
+
+    [Fact]
     public void MasksPemPrivateKeyBlocks()
     {
         var input = "-----BEGIN RSA PRIVATE KEY-----\nMIIEow…\nabc\n-----END RSA PRIVATE KEY-----";
