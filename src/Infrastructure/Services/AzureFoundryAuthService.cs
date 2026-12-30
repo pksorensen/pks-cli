@@ -54,6 +54,7 @@ public class AzureFoundryAuthService : IAzureFoundryAuthService
     private readonly AzureFoundryAuthConfig _config;
     private readonly AzurePublicClientAuth _auth;
     private readonly IManagedIdentityClient? _managedIdentity;
+    private readonly FoundryAccessTokenCache _accessTokens;
 
     public AzureFoundryAuthService(
         HttpClient httpClient,
@@ -61,8 +62,10 @@ public class AzureFoundryAuthService : IAzureFoundryAuthService
         ILogger<AzureFoundryAuthService> logger,
         ISecretResolver secrets,
         AzureFoundryAuthConfig? config = null,
-        IManagedIdentityClient? managedIdentity = null)
+        IManagedIdentityClient? managedIdentity = null,
+        FoundryAccessTokenCache? accessTokens = null)
     {
+        _accessTokens = accessTokens ?? new FoundryAccessTokenCache();
         _managedIdentity = managedIdentity;
         _httpClient = httpClient;
         _configurationService = configurationService;
@@ -108,8 +111,21 @@ public class AzureFoundryAuthService : IAzureFoundryAuthService
             return null;
         }
 
+        if (_accessTokens.Find(credentials.TenantId, scope, credentials.RefreshToken) is { } known)
+            return known;
+
+        // One redemption at a time. A runner's model calls come in bursts, and Entra answers a burst
+        // of redemptions with AADSTS50196 ("client request loop") and then refuses for minutes.
+        await _accessTokens.Gate.WaitAsync(cancellationToken);
         try
         {
+            // Someone else may have redeemed, and rotated the refresh token, while we waited.
+            credentials = await GetStoredCredentialsAsync();
+            if (credentials == null || !credentials.RefreshToken.HasValue)
+                return null;
+            if (_accessTokens.Find(credentials.TenantId, scope, credentials.RefreshToken) is { } fresh)
+                return fresh;
+
             var refreshed = await _auth.RedeemRefreshTokenAsync(credentials.TenantId, credentials.RefreshToken, scope, cancellationToken);
 
             // Update stored refresh token if rotated
@@ -123,8 +139,15 @@ public class AzureFoundryAuthService : IAzureFoundryAuthService
             // come back absent on the next load — a silent logout an hour later.
             var json = JsonSerializer.Serialize(credentials, SecretJson.Persistence);
             await _configurationService.SetAsync(StorageKey, json, global: true);
+            _accessTokens.Keep(credentials.TenantId, scope, credentials.RefreshToken, refreshed.AccessToken, refreshed.ExpiresOn);
 
             return refreshed.AccessToken;
+        }
+        catch (AzureRefreshTokenExpiredException ex) when (ex.ResponseBody.Contains("AADSTS50196", StringComparison.Ordinal))
+        {
+            // Entra's own words are "client request loop". The sign-in is usually fine.
+            _logger.LogError("Entra refused the Foundry token refresh for now: too many requests from this machine. Wait a few minutes. If it lasts, re-auth with: pks foundry login");
+            return null;
         }
         catch (AzureRefreshTokenExpiredException)
         {
@@ -140,6 +163,10 @@ public class AzureFoundryAuthService : IAzureFoundryAuthService
         {
             _logger.LogError(ex, "Foundry token refresh failed with exception");
             return null;
+        }
+        finally
+        {
+            _accessTokens.Gate.Release();
         }
     }
 

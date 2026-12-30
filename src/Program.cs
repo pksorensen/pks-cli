@@ -487,6 +487,7 @@ services.AddHttpClient<IAzureDevOpsAuthService, AzureDevOpsAuthService>();
 
 // Configure Azure AI Foundry authentication
 services.AddSingleton<PKS.Infrastructure.Services.Models.AzureFoundryAuthConfig>();
+services.AddSingleton<FoundryAccessTokenCache>();
 services.AddHttpClient<IAzureFoundryAuthService, AzureFoundryAuthService>();
 services.AddHttpClient<PKS.Infrastructure.Services.Models.IModelCatalogService, PKS.Infrastructure.Services.Models.ModelCatalogService>();
 // Tenant-keyed Azure sign-in shared by Log Analytics, App Insights and file shares. The cache is
