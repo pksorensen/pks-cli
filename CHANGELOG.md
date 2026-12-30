@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.53.0](https://github.com/pksorensen/pks-cli/compare/v7.52.0...v7.53.0) (2026-12-30)
+
+
+### Features
+
+* **brain:** one program for Tråde — `sessions watch` also receives messages and shows changes within seconds ([3c88b03](https://github.com/pksorensen/pks-cli/commit/3c88b037dbdb2905faf1fa9eefc904eb0f7a27c1))
+
 ## [7.52.0](https://github.com/pksorensen/pks-cli/compare/v7.51.2...v7.52.0) (2026-12-30)
 
 
