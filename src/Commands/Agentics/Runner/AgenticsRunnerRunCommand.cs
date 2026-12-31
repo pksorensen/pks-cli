@@ -13,6 +13,7 @@ using PKS.Infrastructure.Services.Agent.Chat;
 using PKS.Infrastructure.Services.AgenticsProxy;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
+using PKS.Infrastructure.Services.Runner.ChangeRequests;
 using PKS.Infrastructure.Services.Security;
 using Spectre.Console;
 using Spectre.Console.Cli;
@@ -57,6 +58,9 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// environment; see <see cref="GitHubAppConfigResolver"/>.
     /// </summary>
     private GitHubAppTokenService? _githubAppTokens;
+
+    /// <summary>Null until startup is done, and when the operator's profile leaves git out.</summary>
+    internal ChangeRequestMonitor? ChangeRequests { get; set; }
 
     /// <summary>Job ids already logged as "declined -- devcontainer spawning unavailable".
     /// Rate-limits the pre-claim-refusal grey line to once per job id instead of once per
@@ -847,6 +851,10 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                 if (_acsSms != null)
                     TrackRunningJob(Task.Run(() => RunDeliveryLoopAsync(registration, cts.Token), cts.Token));
 
+                ChangeRequests = CreateChangeRequestMonitor(registration, projectGitUrl);
+                if (ChangeRequests is { } changeRequests)
+                    TrackRunningJob(Task.Run(() => changeRequests.RunAsync(cts.Token), cts.Token));
+
                 // Not tracked as a job: stopping the runner must not wait for a thread, nor stop one.
                 var threads = Task.Run(() => RunThreadsAsync(registration, settings, credentialServer, cts.Token));
 
@@ -1586,6 +1594,11 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         if (threadsUseGitHubApp && caps.Contains(ThreadTurnsCapability))
             caps.Add(ThreadGitHubAccess.AppCapability);
 
+        // After the override too: a profile saved before this existed does not list it. One that
+        // leaves out git:push has no monitor at all.
+        if (ChangeRequests != null && await ChangeRequests.CanReadAsync())
+            caps.Add(ChangeRequestMonitor.Capability);
+
         // mcp_task (customers/famai/docs/mcp-task-protocol.md): mcp-task:v1 + mcp-server:<name> only
         // while the host allowlist file exists and parses. Added AFTER the operator override on
         // purpose: creating that file IS the explicit opt-in, and a profile persisted before this
@@ -1593,6 +1606,19 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         caps.AddRange(LoadMcpTaskConfig(mcpConfigPath)?.Capabilities() ?? []);
 
         return caps;
+    }
+
+    /// <summary>Null when the operator's profile leaves out <c>git:push</c>: then this machine's GitHub login is not for the platform.</summary>
+    internal ChangeRequestMonitor? CreateChangeRequestMonitor(AgenticsRunnerRegistration registration, string? projectGitUrl)
+    {
+        if (registration.Profile?.Capabilities is { Count: > 0 } chosen && !chosen.Contains("git:push", StringComparer.OrdinalIgnoreCase))
+            return null;
+
+        var gitHub = new GitHubChangeRequestReader(_httpClientFactory, new GitHubReadCredential(_githubAuth, _githubAppTokens));
+        return new ChangeRequestMonitor(
+            [gitHub], _httpClientFactory, registration, projectGitUrl,
+            async () => (await AskForRepoInfoAsync(registration))?.GitUrl,
+            message => _console.MarkupLine($"[yellow]{message.EscapeMarkup()}[/]"));
     }
 
     /// <summary>Tests point this at a scratch path so a real ~/.config/pks file can't change their capability set.</summary>
