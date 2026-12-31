@@ -49,6 +49,18 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.57.0](https://github.com/pksorensen/pks-cli/compare/v7.56.0...v7.57.0) (2026-12-31)
+
+
+### Features
+
+* **runner:** report the state of pull requests that tasks wait for ([e6df4c1](https://github.com/pksorensen/pks-cli/commit/e6df4c1a5cb33fdf0ee0637e435b26d2415ea6b3))
+
+
+### Bug Fixes
+
+* **runner:** runners that share a GitHub login no longer ask for a new sign-in when one of them has just renewed it ([cea8db8](https://github.com/pksorensen/pks-cli/commit/cea8db8ada13558302bfdc0341b0f214053d0ce7))
+
 ## [7.56.0](https://github.com/pksorensen/pks-cli/compare/v7.55.0...v7.56.0) (2026-12-30)
 
 
