@@ -9,6 +9,23 @@ namespace PKS.CLI.Tests.Commands.Agentics;
 [Trait("Speed", "Fast")]
 public class AgenticsRunnerInjectedFilesTests
 {
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void StationLocalSettings_TurnAutoMemoryOffAndKeepRunnerPermissions(bool includeWriteRule)
+    {
+        var json = AgenticsRunnerRunCommand.StationLocalSettingsJson(includeWriteRule);
+
+        using var doc = System.Text.Json.JsonDocument.Parse(json);
+        var root = doc.RootElement;
+        root.GetProperty("autoMemoryEnabled").GetBoolean().Should().BeFalse();
+        root.GetProperty("enableAllProjectMcpServers").GetBoolean().Should().BeTrue();
+        var allow = root.GetProperty("permissions").GetProperty("allow")
+            .EnumerateArray().Select(e => e.GetString()).ToList();
+        allow.Should().Contain(new[] { "Edit(.claude/**)", "Bash(mkdir**)" });
+        allow.Contains("Write(.claude/**)").Should().Be(includeWriteRule);
+    }
+
     [Fact]
     public void RunnerGitExcludePatterns_IncludeEnvironmentAndStageFiles()
     {

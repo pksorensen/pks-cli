@@ -2748,30 +2748,29 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // workspace and doesn't walk past it, and (2) doesn't TUI-prompt for permission on every
         // settings.local.json write. Mirrors the in-process pre-flight at line 2071-2128.
         var workspaceClaudeDir = $"{workspaceFolder}/.claude";
-        // A job that continues a conversation keeps what the agent and the user have there by now.
-        var continues = !string.IsNullOrEmpty(job.AgentDef?.ResumeSessionId);
+        // Write the anchor only when the workspace has none. A repository's own
+        // .claude/settings.json carries its hooks and permissions, and a job that continues a
+        // conversation keeps what the agent and the user have there by now. Overwriting it hid
+        // the project's settings from every station, and under AutoGit the overwrite became a
+        // commit that replaced them on the task branch. Matches the in-process path.
         var quotedWorkspace = workspaceFolder.Replace("'", "'\\''");
-        var keepSettings = continues && (await _spawnerService.ExecInContainerAsync(containerId,
+        var settingsExist = (await _spawnerService.ExecInContainerAsync(containerId,
             $"test -e '{quotedWorkspace}/.claude/settings.json'", timeoutSeconds: 30)).ExitCode == 0;
-        if (!keepSettings)
+        if (!settingsExist)
             await WriteContainerFileAsync($"{workspaceClaudeDir}/settings.json", "{}\n");
         // The workspace outlives the job, so the last job's signal would end this one at once.
         await _spawnerService.ExecInContainerAsync(containerId,
             $"rm -f '{quotedWorkspace}/.task-complete'", timeoutSeconds: 30);
+        // autoMemoryEnabled:false — every line and station of a project shares one Claude
+        // config volume, so memory one run wrote (a CVE run that read untrusted advisories,
+        // say) would be loaded silently by the next. Nobody reviews it and it has no backup.
+        // Knowledge a station needs belongs in the repository (CLAUDE.md) or a plugin. The
+        // local file wins over the repository's own settings.json without touching it.
         // No Write(.claude/**) rule: Claude Code refuses it on startup ("not matched by file
         // permission checks — only Edit(path) rules are"), so it was a no-op that cost a
         // warning on every job. Edit(.claude/**) already covers writing these files.
-        await WriteContainerFileAsync($"{workspaceClaudeDir}/settings.local.json", """
-            {
-              "permissions": {
-                "allow": [
-                  "Edit(.claude/**)",
-                  "Bash(mkdir**)"
-                ]
-              },
-              "enableAllProjectMcpServers": true
-            }
-            """);
+        await WriteContainerFileAsync($"{workspaceClaudeDir}/settings.local.json",
+            StationLocalSettingsJson(includeWriteRule: false));
         await WriteContainerFileAsync($"{workspaceClaudeDir}/.gitignore",
             "# Runner-injected — never commit\nsettings.local.json\n");
 
@@ -5538,6 +5537,27 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// project's committed <c>.gitignore</c>. Exact paths that are already tracked are skipped by
     /// <see cref="BuildRunnerGitExcludeScript"/> at runtime.
     /// </summary>
+    /// <summary>
+    /// The .claude/settings.local.json the runner writes into every station workspace. It wins
+    /// over the repository's own settings.json, so the runner's needs go here and the
+    /// repository's file is left alone. Auto-memory is off: all lines of a project share one
+    /// Claude config volume, and unreviewed memory from one run would steer the next.
+    /// </summary>
+    internal static string StationLocalSettingsJson(bool includeWriteRule)
+    {
+        var allow = includeWriteRule
+            ? new[] { "Write(.claude/**)", "Edit(.claude/**)", "Bash(mkdir**)" }
+            : new[] { "Edit(.claude/**)", "Bash(mkdir**)" };
+        var settings = new Dictionary<string, object>
+        {
+            ["permissions"] = new Dictionary<string, object> { ["allow"] = allow },
+            ["enableAllProjectMcpServers"] = true,
+            ["autoMemoryEnabled"] = false,
+        };
+        return System.Text.Json.JsonSerializer.Serialize(settings,
+            new System.Text.Json.JsonSerializerOptions { WriteIndented = true }) + "\n";
+    }
+
     internal static IReadOnlyList<string> RunnerGitExcludePatterns(IEnumerable<string>? devcontainerFiles)
     {
         var patterns = new List<string>
@@ -6119,18 +6139,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
 
                 // Local overrides: pre-approve writes to .claude/** so no TUI permission prompts
                 var claudeLocalFile = Path.Combine(claudeSettingsDir, "settings.local.json");
-                await File.WriteAllTextAsync(claudeLocalFile, """
-{
-  "permissions": {
-    "allow": [
-      "Write(.claude/**)",
-      "Edit(.claude/**)",
-      "Bash(mkdir**)"
-    ]
-  },
-  "enableAllProjectMcpServers": true
-}
-""", ct);
+                await File.WriteAllTextAsync(claudeLocalFile,
+                    StationLocalSettingsJson(includeWriteRule: true), ct);
                 // Write a CLAUDE.md that anchors project root, instructs Claude on isolation rules,
                 // and warns about shared system resources to avoid interfering with the host env.
                 var claudeMdFile = Path.Combine(jobWorkTree, "CLAUDE.md");
