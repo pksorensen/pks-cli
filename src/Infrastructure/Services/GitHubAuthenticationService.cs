@@ -577,6 +577,9 @@ public class GitHubAuthenticationService : IGitHubAuthenticationService
             var validation = await ValidateTokenAsync(storedToken.AccessToken.Reveal()!);
             if (validation.IsRejected)
             {
+                // GitHub ends a token the moment another process on this machine renews it. What is
+                // stored by then is the new login, and that one must not be deleted.
+                if (await LoginRenewedElsewhereAsync(storedToken, associatedUser, wait: false) != null) return true;
                 await ClearStoredTokenAsync(associatedUser);
                 return false;
             }
@@ -601,6 +604,40 @@ public class GitHubAuthenticationService : IGitHubAuthenticationService
     public async Task<GitHubStoredToken?> RefreshTokenAsync(string? associatedUser = null)
     {
         var storedToken = await GetStoredTokenAsync(associatedUser);
+        var refreshed = await RefreshAsync(storedToken, associatedUser);
+        if (refreshed != null || storedToken is not { RefreshToken.HasValue: true }) return refreshed;
+
+        // A refresh token works once. When several runners share this login and start together, one
+        // of them renews it and GitHub refuses the others, who then only have to use the new one.
+        var renewed = await LoginRenewedElsewhereAsync(storedToken, associatedUser, wait: true);
+        if (renewed != null)
+            _logger.LogInformation("Another process renewed the GitHub login, it expires at {ExpiresAt}", renewed.ExpiresAt);
+        return renewed;
+    }
+
+    /// <summary>How often, and how many times, a refused refresh looks for the login another process is about to store.</summary>
+    internal TimeSpan RenewedElsewhereInterval { get; init; } = TimeSpan.FromMilliseconds(500);
+    private const int RenewedElsewhereLooks = 6;
+
+    /// <summary>The stored login, when it is another one than <paramref name="tried"/> and has not expired.</summary>
+    private async Task<GitHubStoredToken?> LoginRenewedElsewhereAsync(GitHubStoredToken tried, string? associatedUser, bool wait)
+    {
+        for (var look = 1; ; look++)
+        {
+            var stored = await GetStoredTokenAsync(associatedUser);
+            if (stored is { IsValid: true, AccessToken.HasValue: true }
+                && stored.AccessToken.Reveal() != tried.AccessToken.Reveal()
+                && (stored.ExpiresAt is not { } expiresAt || expiresAt > DateTime.UtcNow))
+            {
+                return stored;
+            }
+            if (!wait || look >= RenewedElsewhereLooks) return null;
+            await Task.Delay(RenewedElsewhereInterval);
+        }
+    }
+
+    private async Task<GitHubStoredToken?> RefreshAsync(GitHubStoredToken? storedToken, string? associatedUser)
+    {
         if (storedToken == null || !storedToken.RefreshToken.HasValue)
         {
             _logger.LogWarning("Cannot refresh token: {Reason}",
