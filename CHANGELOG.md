@@ -49,6 +49,13 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.57.1](https://github.com/pksorensen/pks-cli/compare/v7.57.0...v7.57.1) (2026-12-31)
+
+
+### Bug Fixes
+
+* **runner:** keep the repository's .claude/settings.json and turn auto-memory off in stations ([fd6eeb5](https://github.com/pksorensen/pks-cli/commit/fd6eeb5365d3d9618085f943294200f03ed693ed))
+
 ## [7.57.0](https://github.com/pksorensen/pks-cli/compare/v7.56.0...v7.57.0) (2026-12-31)
 
 
