@@ -152,4 +152,21 @@ public class JobTokenServiceTests
 
         claims!.IsEntitledTo("pksorensen", "commuteconnects").Should().BeTrue();
     }
+
+    [Fact]
+    [Trait("Category", "Core")]
+    public void End_StopsThatTokenAndNoOther()
+    {
+        var sut = CreateService();
+        string Create() => sut.CreateToken("owner", "repo", "main", "", "", "job-1", ttl: TimeSpan.FromHours(1));
+        var (first, second) = (Create(), Create());
+
+        sut.End(first);
+        sut.End(first);
+        sut.End("not-a-token");
+
+        sut.ValidateToken(first).Should().BeNull();
+        sut.ValidateToken(second).Should().NotBeNull("another attempt at the same job has a token of its own");
+        sut.ValidateToken(Create()).Should().NotBeNull();
+    }
 }

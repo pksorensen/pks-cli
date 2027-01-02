@@ -228,19 +228,6 @@ public sealed class ThreadGitHubAccessTests : TestBase
         _github.Verify(x => x.GetStoredTokenAsync(It.IsAny<string?>()), Times.Never);
     }
 
-    [Theory]
-    [InlineData(null, true, GitHubRepository, false)]
-    [InlineData("shared", true, GitHubRepository, false)]
-    [InlineData("own-app", true, GitHubRepository, true)]
-    [InlineData("shared", false, "https://git.example.test/acme/line/repo.git", true)]
-    [InlineData("shared", true, null, true)] // the platform did not answer
-    public void TheJobsServer_WantsAJobToken_UnlessTheProjectIsKnownToShareTheLogin(string? choice, bool requiresGitHub, string? gitUrl, bool wants)
-    {
-        _registration.ThreadGitHubAccess = choice;
-
-        AgenticsRunnerRunCommand.MayHaveThreadsWithoutTheLogin(_registration, requiresGitHub, gitUrl).Should().Be(wants);
-    }
-
     // ── threads that run as tasks ───────────────────────────────────────────
 
     private sealed class TurnPlatform(string repository, string needs) : HttpMessageHandler
@@ -299,7 +286,7 @@ public sealed class ThreadGitHubAccessTests : TestBase
         connectable = [server, threads, hostedThreads];
         await command.PollAndDispatchOnceAsync(
             _registration, new AgenticsRunnerRunCommand.Settings(), server, null, null, "m", false, CancellationToken.None);
-        // Its container stays, and what runs in it can still ask.
+        // The job is over. Its container stays, and what runs in it can still ask.
         _afterwards = connected is null ? [] : [await AskAsync(connected, AskGitHub, shown), await AskAsync(connected, AskGitHub, null)];
         return (url, string.Concat(platform.Patches), github, hosted);
     }
@@ -313,7 +300,8 @@ public sealed class ThreadGitHubAccessTests : TestBase
         url.Should().Contain(Login);
         github.Body.Should().Contain(Login);
         _labels![AgenticsRunnerRunCommand.GitAccessLabel].Should().Be("shared", "threads and jobs share containers when they share the login");
-        _afterwards.Should().OnlyContain(a => a.Body.Contains(Login));
+        _afterwards[0].Body.Should().Contain(Login, "a thread goes on between its turns");
+        _afterwards[1].Status.Should().Be(HttpStatusCode.Forbidden, "it shows no token");
     }
 
     [Fact]
@@ -336,6 +324,39 @@ public sealed class ThreadGitHubAccessTests : TestBase
 
         (await RunJobAsync(GitHubRepository, needs: "alp_operator")).CloneUrl.Should().Contain(Login);
     }
+
+    [Fact]
+    public async Task AnOrdinaryJobsToken_StopsWorkingWhenTheJobEnds_AndTheNextAttemptHasItsOwn()
+    {
+        for (var attempt = 0; attempt < 2; attempt++)
+        {
+            (await RunJobAsync(GitHubRepository, needs: "alp_operator")).GitHub.Body.Should().Contain(Login);
+            _afterwards.Should().HaveCount(2).And.OnlyContain(a => a.Status == HttpStatusCode.Forbidden);
+        }
+    }
+
+    [Theory]
+    [InlineData(HostedRepository)]
+    [InlineData("https://git.example.test/acme/line.git")]
+    public async Task AnOrdinaryJob_WhoseCodeIsElsewhere_IsNotGivenTheGitHubLogin(string repository)
+    {
+        var (url, _, github, _) = await RunJobAsync(repository, needs: "alp_operator");
+
+        url.Should().NotContain(Login);
+        github.Status.Should().Be(HttpStatusCode.Forbidden);
+        _github.Verify(x => x.GetStoredTokenAsync(It.IsAny<string?>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AnOrdinaryJob_WithoutARepository_IsLeftAsItWas() =>
+        (await RunJobAsync("", needs: "alp_operator")).GitHub.Body.Should().Contain(Login);
+
+    [Theory]
+    [InlineData(null, 24)]
+    [InlineData(60, 24)]
+    [InlineData(2880, 49)]
+    public void AJobsToken_LastsAtLeastAsLongAsTheJobMay(int? timeoutMinutes, int hours) =>
+        AgenticsRunnerRunCommand.JobTokenLifetime(timeoutMinutes).Should().Be(TimeSpan.FromHours(hours));
 
     [Fact]
     public async Task ATurn_OnAHostedRepository_GetsThatRepositorysToken_AndNoGitHub()

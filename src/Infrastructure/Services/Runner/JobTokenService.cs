@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
@@ -53,12 +54,21 @@ public interface IJobTokenService
         TimeSpan? ttl = null);
 
     JobTokenClaims? ValidateToken(string token);
+
+    /// <summary>
+    /// The job this token was made for has ended, so it is no longer valid. Only this token: another
+    /// one for the same job, as a new attempt has, keeps working.
+    /// </summary>
+    void End(string token) { }
 }
 
 public class JobTokenService : IJobTokenService
 {
     private readonly byte[] _key;
     private readonly TimeSpan _ttl;
+
+    /// <summary>Tokens that ended before they ran out, and when they would have. Kept until then.</summary>
+    private readonly ConcurrentDictionary<string, DateTime> _ended = new(StringComparer.Ordinal);
 
     public JobTokenService(TimeSpan? ttl = null)
     {
@@ -98,7 +108,9 @@ public class JobTokenService : IJobTokenService
             app_uuid = appUuid,
             job_id = jobId,
             repos,
-            exp
+            exp,
+            // Two tokens are never the same, so ending one leaves every other alone.
+            jti = Guid.NewGuid().ToString("N")
         }));
 
         var signature = Sign($"{header}.{payload}");
@@ -106,8 +118,19 @@ public class JobTokenService : IJobTokenService
         return $"{header}.{payload}.{signature}";
     }
 
+    public void End(string token)
+    {
+        if (ValidateToken(token) is not { } claims) return;
+        _ended[token] = claims.ExpiresAt;
+        foreach (var (old, expiresAt) in _ended)
+            if (expiresAt <= DateTime.UtcNow) _ended.TryRemove(old, out _);
+    }
+
     public JobTokenClaims? ValidateToken(string token)
     {
+        if (_ended.ContainsKey(token))
+            return null;
+
         var parts = token.Split('.');
         if (parts.Length != 3)
             return null;

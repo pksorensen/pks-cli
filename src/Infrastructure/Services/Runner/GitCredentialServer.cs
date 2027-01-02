@@ -262,7 +262,7 @@ public class GitCredentialServer : IAsyncDisposable
     /// scoped to — a station cloning a repo and then fetching a submodule is the obvious one —
     /// and the two structural sources of a false refusal are now closed at the source rather
     /// than tolerated at the door: the current job's token is exported into every job, warm
-    /// container or cold, and an ALP token outlives the job that carries it.
+    /// container or cold, and an ALP token lasts until that job ends.
     ///
     /// Setting <c>PKS_CREDENTIAL_ENFORCE_ENTITLEMENT</c> to 0/false/no turns refusal back off,
     /// which is the escape hatch for a shape nobody enumerated: it un-breaks a runner with an

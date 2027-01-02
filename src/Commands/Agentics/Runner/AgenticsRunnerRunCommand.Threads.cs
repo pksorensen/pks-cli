@@ -178,13 +178,6 @@ public partial class AgenticsRunnerRunCommand
     /// </summary>
     internal GitCredentialServer? _hostedThreads;
 
-    /// <summary>
-    /// Whether the project can have threads that are not given the login its jobs use. Only one that is
-    /// known to be on GitHub, with threads that share the login, has none.
-    /// </summary>
-    internal static bool MayHaveThreadsWithoutTheLogin(AgenticsRunnerRegistration registration, bool requiresGitHub, string? gitUrl) =>
-        ThreadGitHubAccess.IsOwnApp(registration) || !requiresGitHub || !IsGitHubRepository(gitUrl);
-
     /// <summary>Why the App of its own has no token for the project's repository, or null. Looked at again every minute.</summary>
     private volatile string? _ownAppProblem = ThreadGitHubAccess.NoApp;
 
@@ -197,7 +190,7 @@ public partial class AgenticsRunnerRunCommand
         var threads = RefuseThreads(registration, hasContainers: true, _jobTokens != null,
             MaxThreads(Environment.GetEnvironmentVariable(MaxThreadsVariable))) is null;
         var ownApp = !credentialServer.ActsAsGitHubApp && ThreadGitHubAccess.IsOwnApp(registration);
-        credentialServer.RefuseGitHubWithoutJobToken = MayHaveThreadsWithoutTheLogin(registration, requiresGitHub, gitUrl);
+        credentialServer.RefuseGitHubWithoutJobToken = _jobTokens != null;
         var logPath = CredentialLogPath();
         _hostedThreads = new GitCredentialServer(_githubAuth, $"{registration.Id}-hosted", message => AppendCredentialLog(logPath, message),
             _jobTokens, typeSafe: _typeSafe)

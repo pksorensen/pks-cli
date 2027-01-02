@@ -765,7 +765,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
                     // key stays on this host and the allow-list decides which project may spend it.
                     typeSafe: _typeSafe)
                 {
-                    RefuseGitHubWithoutJobToken = MayHaveThreadsWithoutTheLogin(registration, requiresGitHub, projectGitUrl),
+                    RefuseGitHubWithoutJobToken = _jobTokens != null,
                 };
                 await credentialServer.StartAsync();
 
@@ -2144,8 +2144,12 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // A job bound to a hosted repository must never see a GitHub identity: register the
         // binding before anything can ask the socket, and resolve no token for its clone URL.
         // ForgetCredentials is set first so a failure below still drops the binding.
+        string? jobToken = null;
         ctx.ForgetCredentials = () =>
         {
+            // First, so there is no moment where the token still works and the binding is gone. A
+            // thread's container goes on between its turns, and so does the token it was given.
+            if (jobToken != null && !job.IsThreadTurn) _jobTokens!.End(jobToken);
             credentialServer.ForgetJob(job.Id);
             jobsServer.ForgetJob(job.Id);
         };
@@ -2154,7 +2158,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // Minted for every job, in both modes: the credential socket is only one of eight routes
         // behind it, and the other seven have been rejecting agentics jobs outright because no
         // token service was wired in for them to validate against.
-        var jobToken = MintJobToken(job, registration);
+        jobToken = MintJobToken(job, registration);
         var spawnOptions = BuildSpawnOptions(job, credentialServer.SocketPath, registration, jobGitToken, jobToken);
 
         // A repository that is not on GitHub (git.agentics.dk) gets the token agentics.dk issued
@@ -2468,6 +2472,17 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         var hasAgents = job.AgentDef?.Agents?.Count > 0;
         var pluginContainerPaths = new List<string>();
 
+        var repoName = spawnOptions.ProjectName;
+        var workspaceFolder = $"/workspaces/{repoName}";
+
+        // A warm container was not spawned this run, so there is no devcontainer CLI answer to use.
+        // The workspace's own owner is the same thing by another route: the spawner chowns the
+        // volume to the remote user, so whoever owns the checkout is who should be running in it.
+        agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, agentUser);
+        _console.MarkupLine($"[dim]Agent runs as: [cyan]{(agentUser ?? "<image default>").EscapeMarkup()}[/][/]");
+        // Before anything in the container uses git: a warm one still has the token of the job before.
+        await InstallGitCredentialHelperAsync(containerId, agentUser, jobToken);
+
         // 4b. Install plugins INSIDE the container at $HOME/.alp/plugins (per ADR 0003).
         // Clean slate every job so station transitions get the right tool belt without
         // recreating the container. No Docker volume → no "volume in use" cleanup races.
@@ -2588,16 +2603,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             }
         }
 
-        // 5. Determine workspace folder and AGENTIC_SERVER for inside the container
-        var repoName = spawnOptions.ProjectName;
-        var workspaceFolder = $"/workspaces/{repoName}";
-
-        // A warm container was not spawned this run, so there is no devcontainer CLI answer to use.
-        // The workspace's own owner is the same thing by another route: the spawner chowns the
-        // volume to the remote user, so whoever owns the checkout is who should be running in it.
-        agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, agentUser);
-        _console.MarkupLine($"[dim]Agent runs as: [cyan]{(agentUser ?? "<image default>").EscapeMarkup()}[/][/]");
-        await InstallGitCredentialHelperAsync(containerId, agentUser, jobToken);
+        // 5. Determine AGENTIC_SERVER for inside the container
 
         // localhost on the host is not localhost inside the container.
         // host.docker.internal only resolves on Docker Desktop (mac/win); on plain
@@ -8062,9 +8068,14 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.RepoId) ||
         !string.IsNullOrWhiteSpace(job.AgentDef?.BoundRepo?.Name);
 
-    /// <summary>A job that is never given a GitHub identity: a bound one, and a thread whose code is elsewhere.</summary>
+    /// <summary>
+    /// A job that is never given a GitHub identity: a bound one, and one whose code is elsewhere. A
+    /// thread without a repository has none either; any other job without one is left as it is.
+    /// </summary>
     private static bool HasNoGitHub(RunnerJob job) =>
-        IsBoundJob(job) || (job.IsThreadTurn && !IsGitHubRepository(job.AgentDef?.Repository));
+        IsBoundJob(job)
+        || (!IsGitHubRepository(job.AgentDef?.Repository)
+            && (job.IsThreadTurn || !string.IsNullOrWhiteSpace(job.AgentDef?.Repository)));
 
     /// <summary>True for "owner/name" and for any https URL on github.com.</summary>
     private static bool IsGitHubRepository(string? repository)
@@ -8113,11 +8124,14 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             entitledRepos: parsed == null ? Array.Empty<string>() : new[] { $"{owner}/{name}" },
             // A station is a Claude Code session working a task, and the long ones run past four
             // hours. An expired token reads as `rejected`, which under enforcement is a 403 in the
-            // middle of a job that was doing nothing wrong. The expiry buys little here anyway:
-            // the token is only ever presented to a unix socket that exists while this runner
-            // process does, and the signing key dies with it.
-            ttl: TimeSpan.FromHours(24));
+            // middle of a job that was doing nothing wrong. The expiry only has to be long enough:
+            // the runner ends the token when the job ends, and the signing key dies with the runner.
+            ttl: JobTokenLifetime(job.AgentDef?.MaxTimeoutMinutes));
     }
+
+    /// <summary>A day, or longer for a job that may take longer, with an hour for what goes before and after.</summary>
+    internal static TimeSpan JobTokenLifetime(int? maxTimeoutMinutes) =>
+        TimeSpan.FromMinutes(Math.Max(24 * 60, (maxTimeoutMinutes ?? 0) + 60.0));
 
     private static string CredentialLogPath()
     {
