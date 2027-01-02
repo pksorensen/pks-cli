@@ -106,7 +106,7 @@ public sealed class GitHubAppSetupTests : TestBase
         _github.Installed.Add("acme/line");
 
         (await apps.CheckAsync("acme", "line")).Problem.Should().BeNull();
-        (await apps.GetInstallationTokenAsync("acme", "line")).Token.Should().Be("ghs_Acme-line");
+        (await apps.GetInstallationTokenAsync("acme", "line")).Token.Should().StartWith("ghs_acme-line.");
 
         using var asked = JsonDocument.Parse(_github.Requests.Single(r => r.Path.EndsWith("/access_tokens")).Body);
         asked.RootElement.GetProperty("repositories").EnumerateArray().Select(r => r.GetString()).Should().Equal("line");

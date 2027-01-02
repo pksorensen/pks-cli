@@ -62,6 +62,9 @@ public static class GitCredentialHelperScript
         "TOKEN=$(printf '%s' \"$RESPONSE\" | sed -n 's/.*\"password\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
         "USER=$(printf '%s' \"$RESPONSE\" | sed -n 's/.*\"username\":\"\\([^\"]*\\)\".*/\\1/p')\n" +
         "[ -z \"$USER\" ] && USER=x-access-token\n" +
+        // A key that runs out says so, and git does not keep it longer than that.
+        "EXPIRES=$(printf '%s' \"$RESPONSE\" | sed -n 's/.*\"password_expiry_utc\":\\([0-9]*\\).*/\\1/p')\n" +
+        "[ -n \"$EXPIRES\" ] && echo \"password_expiry_utc=$EXPIRES\"\n" +
         "echo \"username=$USER\"\n" +
         "echo \"password=$TOKEN\"\n";
 

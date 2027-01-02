@@ -68,12 +68,26 @@ public class GitHubAppTokenServiceTests
         return (svc, handler);
     }
 
+    private static string KeyFor(HttpRequestMessage asked, string expires)
+    {
+        var repository = JsonDocument.Parse(asked.Content!.ReadAsStringAsync().Result).RootElement.GetProperty("repositories")[0].GetString();
+        return JsonSerializer.Serialize(new
+        {
+            token = "ghs_minted",
+            expires_at = expires,
+            permissions = new { contents = "write", pull_requests = "write", metadata = "read" },
+            repositories = new[] { new { id = 5, full_name = $"pksorensen/{repository}" } },
+        });
+    }
+
     private static (HttpStatusCode, string) Script(HttpRequestMessage r)
     {
         if (r.RequestUri!.AbsolutePath.EndsWith("/installation"))
             return (HttpStatusCode.OK, """{"id": 42}""");
         if (r.RequestUri.AbsolutePath.Contains("/access_tokens"))
-            return (HttpStatusCode.Created, """{"token":"ghs_minted","expires_at":"2030-01-01T00:00:00Z"}""");
+            return (HttpStatusCode.Created, KeyFor(r, "2030-01-01T00:00:00Z"));
+        if (r.Method == HttpMethod.Delete)
+            return (HttpStatusCode.NoContent, "");
         return (HttpStatusCode.NotFound, "{}");
     }
 
@@ -226,7 +240,7 @@ public class GitHubAppTokenServiceTests
         var (svc, handler) = Build(
             r => r.RequestUri!.AbsolutePath.EndsWith("/installation")
                 ? (HttpStatusCode.OK, """{"id": 42}""")
-                : (HttpStatusCode.Created, """{"token":"ghs_minted","expires_at":"2026-01-01T20:00:00Z"}"""),
+                : (HttpStatusCode.Created, KeyFor(r, "2026-01-01T20:00:00Z")),
             time: time);
         using var _ = svc;
 

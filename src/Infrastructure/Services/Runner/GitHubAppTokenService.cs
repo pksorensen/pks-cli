@@ -32,7 +32,15 @@ public sealed record GitHubAppConfig(string AppId, string Slug, string PrivateKe
 }
 
 /// <summary>An installation access token and the moment GitHub says it dies.</summary>
-public sealed record InstallationToken(string Token, DateTimeOffset ExpiresAt);
+/// <param name="RepositoryId">GitHub's number for the one repository it is for. It stays the same when the name does not.</param>
+public sealed record InstallationToken(string Token, DateTimeOffset ExpiresAt, long? RepositoryId = null)
+{
+    /// <summary>Without the token, which the generated one would print.</summary>
+    public override string ToString() => $"InstallationToken {{ ExpiresAt = {ExpiresAt:u}, RepositoryId = {RepositoryId} }}";
+}
+
+/// <summary>GitHub answered with a key to something else, or to more, than was asked for. It has been given back.</summary>
+public sealed class WrongRepositoryKeyException(string message) : InvalidOperationException(message);
 
 /// <summary>
 /// Thrown when the App is configured correctly but simply is not installed on the repo.
@@ -62,7 +70,14 @@ public interface IRepositoryTokens
     /// before it expires. Throws <see cref="GitHubAppNotInstalledException"/> when the App is
     /// not installed on that repo.
     /// </summary>
+    /// <remarks>Shared by everybody who asks, so it is for the runner itself and never for a job.</remarks>
     Task<InstallationToken> GetInstallationTokenAsync(string owner, string repo, CancellationToken cancellationToken = default);
+
+    /// <summary>The same, but a new one every time. Whoever gets it gives it back.</summary>
+    Task<InstallationToken> MakeTokenAsync(string owner, string repo, CancellationToken cancellationToken = default);
+
+    /// <summary>Ends the token at GitHub. Other tokens, also for the same repository, go on.</summary>
+    Task GiveBackAsync(InstallationToken token, CancellationToken cancellationToken = default);
 }
 
 public interface IGitHubAppTokenService : IRepositoryTokens
@@ -214,46 +229,83 @@ public sealed class GitHubAppTokenService : IGitHubAppTokenService, IDisposable
             // without this they would each mint a token for the same repo.
             if (TryGetLiveToken(key, out cached)) return cached;
 
-            var installationId = await FindInstallationIdAsync(owner, repo, cancellationToken).ConfigureAwait(false)
-                ?? throw new GitHubAppNotInstalledException(owner, repo, InstallUrl);
-
-            using var request = new HttpRequestMessage(
-                HttpMethod.Post, $"{ApiBase}/app/installations/{installationId}/access_tokens");
-            Decorate(request, CreateAppJwt());
-
-            // The narrowing that makes this whole design worth having. The installation may well
-            // be granted more repos and more permissions than this; the token is not. Repositories
-            // are named rather than given by id so no extra lookup is needed.
-            request.Content = JsonContent.Create(new
-            {
-                repositories = new[] { repo },
-                permissions = new { contents = "write", pull_requests = "write" }
-            });
-
-            using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
-            await ThrowIfFailedAsync(response, $"mint an installation token for {key}", cancellationToken).ConfigureAwait(false);
-
-            var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken).ConfigureAwait(false);
-            var token = body.GetProperty("token").GetString()
-                ?? throw new InvalidOperationException("GitHub returned an installation token response with no token.");
-            var expiresAt = body.TryGetProperty("expires_at", out var exp) && exp.ValueKind == JsonValueKind.String
-                ? DateTimeOffset.Parse(exp.GetString()!, System.Globalization.CultureInfo.InvariantCulture)
-                : _time.GetUtcNow().AddHours(1);
-
-            var minted = new InstallationToken(token, expiresAt);
+            var minted = await MakeTokenAsync(owner, repo, cancellationToken).ConfigureAwait(false);
             lock (_tokens)
             {
                 _tokens[key] = minted;
             }
-
-            // Deliberately logs the expiry and not the token.
-            _onLog?.Invoke($"Minted GitHub App token for {key}, contents+pull_requests write, expires {expiresAt:u}");
             return minted;
         }
         finally
         {
             _mintLock.Release();
         }
+    }
+
+    public async Task<InstallationToken> MakeTokenAsync(string owner, string repo, CancellationToken cancellationToken = default)
+    {
+        var key = $"{owner}/{repo}";
+        var installationId = await FindInstallationIdAsync(owner, repo, cancellationToken).ConfigureAwait(false)
+            ?? throw new GitHubAppNotInstalledException(owner, repo, InstallUrl);
+
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, $"{ApiBase}/app/installations/{installationId}/access_tokens");
+        Decorate(request, CreateAppJwt());
+
+        // The narrowing that makes this whole design worth having. The installation may well
+        // be granted more repos and more permissions than this; the token is not. Repositories
+        // are named rather than given by id so no extra lookup is needed.
+        request.Content = JsonContent.Create(new
+        {
+            repositories = new[] { repo },
+            permissions = new { contents = "write", pull_requests = "write" }
+        });
+
+        using var response = await _http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        await ThrowIfFailedAsync(response, $"mint an installation token for {key}", cancellationToken).ConfigureAwait(false);
+
+        var body = await response.Content.ReadFromJsonAsync<JsonElement>(cancellationToken).ConfigureAwait(false);
+        var token = body.GetProperty("token").GetString()
+            ?? throw new InvalidOperationException("GitHub returned an installation token response with no token.");
+        var expiresAt = body.TryGetProperty("expires_at", out var exp) && exp.ValueKind == JsonValueKind.String
+            ? DateTimeOffset.Parse(exp.GetString()!, System.Globalization.CultureInfo.InvariantCulture)
+            : _time.GetUtcNow().AddHours(1);
+
+        var minted = new InstallationToken(token, expiresAt, OnlyRepository(body, key));
+        if (minted.RepositoryId is null || !HasOnlyWhatWasAskedFor(body))
+        {
+            try { await GiveBackAsync(minted, cancellationToken).ConfigureAwait(false); }
+            catch (Exception ex) when (ex is HttpRequestException or InvalidOperationException) { }
+            throw new WrongRepositoryKeyException($"GitHub's key for {key} was not for that repository alone, so it is not used.");
+        }
+
+        // Deliberately logs the expiry and not the token.
+        _onLog?.Invoke($"Minted GitHub App token for {key}, contents+pull_requests write, expires {expiresAt:u}");
+        return minted;
+    }
+
+    /// <summary>The number of the repository, when the answer names that one and no other.</summary>
+    private static long? OnlyRepository(JsonElement answer, string fullName) =>
+        answer.TryGetProperty("repositories", out var all) && all.ValueKind == JsonValueKind.Array && all.GetArrayLength() == 1
+            && all[0].TryGetProperty("full_name", out var name) && string.Equals(name.GetString(), fullName, StringComparison.OrdinalIgnoreCase)
+            && all[0].TryGetProperty("id", out var id) && id.TryGetInt64(out var number) ? number : null;
+
+    private static bool HasOnlyWhatWasAskedFor(JsonElement answer) =>
+        answer.TryGetProperty("permissions", out var all) && all.ValueKind == JsonValueKind.Object
+            && all.EnumerateObject().All(p => p.Name is "contents" or "pull_requests" && p.Value.GetString() is "read" or "write"
+                || p.Name == "metadata" && p.Value.GetString() == "read");
+
+    public Task GiveBackAsync(InstallationToken token, CancellationToken cancellationToken = default) =>
+        GiveBackAsync(_http, token, cancellationToken);
+
+    internal static async Task GiveBackAsync(HttpClient http, InstallationToken token, CancellationToken cancellationToken)
+    {
+        using var request = new HttpRequestMessage(HttpMethod.Delete, $"{ApiBase}/installation/token");
+        Decorate(request, token.Token);
+        using var response = await http.SendAsync(request, cancellationToken).ConfigureAwait(false);
+        // 401 is a token that does not work any more, which is what was wanted.
+        if (response.StatusCode != HttpStatusCode.Unauthorized)
+            await ThrowIfFailedAsync(response, "give a token back", cancellationToken).ConfigureAwait(false);
     }
 
     private bool TryGetLiveToken(string key, out InstallationToken token)

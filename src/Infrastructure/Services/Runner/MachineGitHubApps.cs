@@ -152,18 +152,27 @@ public sealed partial class MachineGitHubApps : IRepositoryTokens, IDisposable
         }
     }
 
-    public async Task<InstallationToken> GetInstallationTokenAsync(string owner, string repo, CancellationToken cancellationToken = default)
+    public Task<InstallationToken> GetInstallationTokenAsync(string owner, string repo, CancellationToken cancellationToken = default) =>
+        AskAsync(owner, tokens => tokens.GetInstallationTokenAsync(owner, repo, cancellationToken));
+
+    public Task<InstallationToken> MakeTokenAsync(string owner, string repo, CancellationToken cancellationToken = default) =>
+        AskAsync(owner, tokens => tokens.MakeTokenAsync(owner, repo, cancellationToken));
+
+    public Task GiveBackAsync(InstallationToken token, CancellationToken cancellationToken = default) =>
+        GitHubAppTokenService.GiveBackAsync(_http, token, cancellationToken);
+
+    private async Task<InstallationToken> AskAsync(string owner, Func<GitHubAppTokenService, Task<InstallationToken>> ask)
     {
         var (tokens, used) = await TokensAsync(owner, forget: false);
         try
         {
-            return await tokens.GetInstallationTokenAsync(owner, repo, cancellationToken);
+            return await ask(tokens);
         }
         catch (GitHubAppRefusedException) when (used)
         {
             // It remembers installations, and this one may have been removed and made again.
             (tokens, _) = await TokensAsync(owner, forget: true);
-            return await tokens.GetInstallationTokenAsync(owner, repo, cancellationToken);
+            return await ask(tokens);
         }
     }
 
@@ -188,6 +197,10 @@ public sealed partial class MachineGitHubApps : IRepositoryTokens, IDisposable
         catch (GitHubAppRefusedException ex)
         {
             return new($"GitHub refuses the App {app.Slug} (HTTP {(int)ex.Status}). If it or its key was deleted, run 'pks github app {owner}/{repo} --replace'");
+        }
+        catch (WrongRepositoryKeyException ex)
+        {
+            return new(ex.Message.TrimEnd('.'));
         }
         catch (Exception ex) when (ex is InvalidOperationException or HttpRequestException
             || (ex is OperationCanceledException && !cancellationToken.IsCancellationRequested))

@@ -73,8 +73,9 @@ public sealed class GhScriptTests : TestBase
     private GitCredentialServer Server(bool app)
     {
         var tokens = new Mock<IGitHubAppTokenService>();
-        tokens.Setup(x => x.GetInstallationTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
-            .ReturnsAsync((string owner, string repo, CancellationToken _) => new InstallationToken($"ghs_{owner}-{repo}.{++_keys}", DateTimeOffset.UtcNow.AddHours(1)));
+        // So short that the next command needs a new one.
+        tokens.Setup(x => x.MakeTokenAsync(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((string owner, string repo, CancellationToken _) => new InstallationToken($"ghs_{owner}-{repo}.{++_keys}", DateTimeOffset.UtcNow.AddMinutes(1)));
         return new(_github.Object, Guid.NewGuid().ToString("n")[..8], tokenService: _tokens, appTokens: app ? tokens.Object : null) { RefuseGitHubWithoutJobToken = true };
     }
 
@@ -95,7 +96,7 @@ public sealed class GhScriptTests : TestBase
         output.Should().Be("key=ghs_acme-line.1\n<pr>\n<create>\n<--title>\n<two  words and $HOME>\n<--body>\n<>\n");
         error.Should().BeEmpty();
 
-        Gh("pr", "list").Output.Should().StartWith("key=ghs_acme-line.2\n", "it asks again for every command");
+        Gh("pr", "list").Output.Should().StartWith("key=ghs_acme-line.2\n", "the first one is about to run out");
 
         _tokens.End(token);
         var late = Gh("pr", "list");

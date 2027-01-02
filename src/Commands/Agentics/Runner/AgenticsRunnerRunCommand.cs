@@ -2173,16 +2173,16 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         {
             // First, so there is no moment where the token still works and the binding is gone. A
             // thread's container goes on between its turns, and so does the token it was given.
-            if (jobToken != null && !job.IsThreadTurn) _jobTokens!.End(jobToken);
+            if (!job.IsThreadTurn) credentialServer.End(jobToken ?? job.Id);
             credentialServer.ForgetJob(job.Id);
             jobsServer.ForgetJob(job.Id);
         };
         if (HasNoGitHub(job)) credentialServer.RegisterBoundJob(job.Id);
-        var jobGitToken = await ResolveJobGitTokenAsync(job, credentialServer, ct);
         // Minted for every job, in both modes: the credential socket is only one of eight routes
         // behind it, and the other seven have been rejecting agentics jobs outright because no
         // token service was wired in for them to validate against.
         jobToken = MintJobToken(job, registration);
+        var jobGitToken = await ResolveJobGitTokenAsync(job, credentialServer, jobToken, ct);
         var spawnOptions = BuildSpawnOptions(job, credentialServer.SocketPath, registration, jobGitToken, jobToken);
 
         // A repository that is not on GitHub (git.agentics.dk) gets the token agentics.dk issued
@@ -8033,14 +8033,14 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     }
 
     /// <summary>
-    /// The token a job's clone URL is built with, and — in App mode — the repository the credential
-    /// server should scope its answers to for the rest of the job.
+    /// The token a job's clone URL is built with. In App mode it is the key the job asks the credential
+    /// server for afterwards, and no other job has it.
     ///
     /// Only github.com repositories can be served by an App. A self-hosted project (its repo on the
     /// agentics server) keeps using the operator's token, because there is no App there to install;
     /// that is a normal configuration, not a degradation, so it does not warn.
     /// </summary>
-    private async Task<SecretValue> ResolveJobGitTokenAsync(RunnerJob job, GitCredentialServer credentialServer, CancellationToken ct)
+    private async Task<SecretValue> ResolveJobGitTokenAsync(RunnerJob job, GitCredentialServer credentialServer, string? jobToken, CancellationToken ct)
     {
         // Its URL carries the repository's own token, and the operator's (or an App's) GitHub token
         // would only widen what the job can reach.
@@ -8048,7 +8048,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
 
         var repository = job.AgentDef?.Repository;
 
-        if (credentialServer.AppTokens is { } appTokens && IsGitHubRepository(repository))
+        if (credentialServer.ActsAsGitHubApp && IsGitHubRepository(repository))
         {
             var parsed = GitCredentialServer.ParseRepository(ExtractOwnerAndName(repository!));
             if (parsed == null)
@@ -8058,10 +8058,7 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
 
             var (owner, name) = (parsed.Item1, parsed.Item2);
 
-            // Also serves the askpass path, which cannot name a repository itself.
-            credentialServer.SetDefaultRepository(owner, name);
-
-            var token = await appTokens.GetInstallationTokenAsync(owner, name, ct);
+            var token = await credentialServer.GetKeyAsync(jobToken ?? job.Id, owner, name, ct);
             return SecretValue.From(token.Token);
         }
 
@@ -8104,10 +8101,8 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
     /// <summary>
     /// Mints the bearer a job's container presents to the credential socket.
     ///
-    /// The entitled list is the job's own repository and nothing else. That is deliberately
-    /// narrow and deliberately not yet enforced: a station that clones a repository and then
-    /// fetches a submodule legitimately asks for a second one, and the observation log is how we
-    /// find out how often that actually happens before refusing anything.
+    /// It lists the repositories the job itself names and nothing else: where its code comes from and
+    /// where its work goes.
     /// </summary>
     private string? MintJobToken(RunnerJob job, AgenticsRunnerRegistration registration)
     {
@@ -8132,13 +8127,21 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
             environment: string.Empty,
             appUuid: string.Empty,
             jobId: job.Id,
-            entitledRepos: parsed == null ? Array.Empty<string>() : new[] { $"{owner}/{name}" },
+            entitledRepos: RepositoriesOf(job),
             // A station is a Claude Code session working a task, and the long ones run past four
             // hours. An expired token reads as `rejected`, which under enforcement is a 403 in the
             // middle of a job that was doing nothing wrong. The expiry only has to be long enough:
             // the runner ends the token when the job ends, and the signing key dies with the runner.
             ttl: JobTokenLifetime(job.AgentDef?.MaxTimeoutMinutes));
     }
+
+    private static string[] RepositoriesOf(RunnerJob job) =>
+        [.. new[] { job.AgentDef?.Repository, job.AgentDef?.CommitBackRepository?.Url }
+            .Where(IsGitHubRepository)
+            .Select(r => GitCredentialServer.ParseRepository(ExtractOwnerAndName(r!)))
+            .OfType<Tuple<string, string>>()
+            .Select(r => $"{r.Item1}/{r.Item2}")
+            .Distinct(StringComparer.OrdinalIgnoreCase)];
 
     /// <summary>A day, or longer for a job that may take longer, with an hour for what goes before and after.</summary>
     internal static TimeSpan JobTokenLifetime(int? maxTimeoutMinutes) =>

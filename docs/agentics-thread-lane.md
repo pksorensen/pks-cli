@@ -69,8 +69,9 @@ A runner that already acts as a GitHub App, from the project's vault or `GITHUB_
 threads as well, whatever is chosen here.
 
 `gh` in a container is a small script in front of the real one. With an App it asks the runner for a
-new key to the repository for every command. With the shared login it has no login, as before, and now
-says so: that login is for `git` only. A `gh` that somebody signed in themselves is left alone.
+key to the repository every time it runs, so it never has one that has run out. With the shared login
+it has no login, as before, and now says so: that login is for `git` only. A `gh` that somebody signed
+in themselves is left alone.
 
 #### Your own GitHub App
 

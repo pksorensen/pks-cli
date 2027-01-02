@@ -45,16 +45,8 @@ public class GitCredentialServer : IAsyncDisposable
     private readonly ITypeSafeCredentialService? _typeSafe;
     private WebApplication? _app;
 
-    /// <summary>
-    /// The repository App-mode tokens are scoped to when a request does not name one itself.
-    ///
-    /// It exists because the two ways a container asks for a credential carry different amounts
-    /// of information. A git credential helper is handed the host and path on stdin and can say
-    /// which repository it wants; GIT_ASKPASS is handed a prompt string and cannot. The runner
-    /// sets this when it resolves a job's git URL, so the askpass path still gets a narrowed
-    /// token instead of a broad one.
-    /// </summary>
-    private volatile Tuple<string, string>? _defaultRepository;
+    /// <summary>The App's keys that jobs have now. Null when the login is served.</summary>
+    private readonly RepositoryKeys? _keys;
 
     /// <summary>What the name of every server's socket folder starts with.</summary>
     internal const string FolderPrefix = "pks-credentials-";
@@ -83,6 +75,7 @@ public class GitCredentialServer : IAsyncDisposable
         _certStore = certStore;
         _expoCredentials = expoCredentials;
         _appTokens = appTokens;
+        _keys = appTokens is null ? null : new RepositoryKeys(appTokens, onLog);
         _typeSafe = typeSafe;
     }
 
@@ -248,52 +241,18 @@ public class GitCredentialServer : IAsyncDisposable
     /// <summary>True when this server issues GitHub App tokens rather than the operator's own.</summary>
     public bool ActsAsGitHubApp => _appTokens != null;
 
-    /// <summary>Where its App tokens come from. Null when it serves the operator's login.</summary>
-    internal IRepositoryTokens? AppTokens => _appTokens;
-
-    public const string EnforceEntitlementVariable = "PKS_CREDENTIAL_ENFORCE_ENTITLEMENT";
-
     /// <summary>
-    /// Whether a credential request that is not covered by a job token is refused rather than
-    /// served-and-logged.
-    ///
-    /// **On by default.** A door that logs who walked through is not a door. The observation
-    /// phase existed to find out which legitimate shapes ask for a repository they were not
-    /// scoped to — a station cloning a repo and then fetching a submodule is the obvious one —
-    /// and the two structural sources of a false refusal are now closed at the source rather
-    /// than tolerated at the door: the current job's token is exported into every job, warm
-    /// container or cold, and an ALP token lasts until that job ends.
-    ///
-    /// Setting <c>PKS_CREDENTIAL_ENFORCE_ENTITLEMENT</c> to 0/false/no turns refusal back off,
-    /// which is the escape hatch for a shape nobody enumerated: it un-breaks a runner with an
-    /// environment variable instead of a release. It is scaffolding and is meant to be deleted
-    /// once a release has gone by without anyone reaching for it.
+    /// The App's key for one repository, made for this job alone.
     /// </summary>
-    public bool EnforceEntitlement { get; set; } =
-        EnforcementFrom(System.Environment.GetEnvironmentVariable(EnforceEntitlementVariable));
+    /// <param name="holder">The job's token, or its id where there are no tokens.</param>
+    internal Task<InstallationToken> GetKeyAsync(string holder, string owner, string repo, CancellationToken ct = default) =>
+        _keys!.GetAsync(holder, owner, repo, ct);
 
-    /// <summary>
-    /// Unset means enforce. Only an explicit 0/false/no/off opts out — a typo'd value enforces,
-    /// which is the safe direction for a variable whose whole job is to weaken the door.
-    /// </summary>
-    internal static bool EnforcementFrom(string? value) => !IsFalsy(value);
-
-    private static bool IsFalsy(string? value) =>
-        value is not null &&
-        (value == "0" ||
-         value.Equals("false", StringComparison.OrdinalIgnoreCase) ||
-         value.Equals("no", StringComparison.OrdinalIgnoreCase) ||
-         value.Equals("off", StringComparison.OrdinalIgnoreCase));
-
-    /// <summary>
-    /// Names the repository that App-mode credentials default to. Called by the runner once a
-    /// job's git URL is known. Ignored entirely in operator mode.
-    /// </summary>
-    public void SetDefaultRepository(string owner, string repo)
+    /// <summary>The job has ended, and so do its keys. Ends the token first, so that it cannot ask for new ones.</summary>
+    public void End(string jobToken)
     {
-        _defaultRepository = string.IsNullOrWhiteSpace(owner) || string.IsNullOrWhiteSpace(repo)
-            ? null
-            : Tuple.Create(owner, repo);
+        _tokenService?.End(jobToken);
+        _keys?.GiveBack(jobToken);
     }
 
     /// <summary>
@@ -325,88 +284,68 @@ public class GitCredentialServer : IAsyncDisposable
     public string SocketPath => _socketPath;
 
     /// <summary>
-    /// Answers a credential request with a GitHub App installation token scoped to one repository.
+    /// Answers a credential request with the job's own GitHub App key for one repository.
     ///
-    /// Every failure path here returns an error rather than the operator's token. That is the
-    /// whole point of the mode, and it is why "which repository?" is answered from the request or
-    /// from a repository the runner explicitly named, never from a default that happens to be
-    /// lying around.
+    /// The job's token says which repositories it was started for, and it gets a key to those and to
+    /// nothing else. Every failure is an error and never the operator's token: that is the whole point
+    /// of the mode.
     /// </summary>
     private async Task<CredentialAnswer> ServeAppCredentialAsync(HttpRequest request, string host)
     {
         var (auth, claims) = ClassifyRequest(request);
+        var named = request.Query["repo"].FirstOrDefault();
+        // GIT_ASKPASS cannot say which repository it is for, so it is only answered when there is one.
+        var repository = ParseRepository(named)
+            ?? (string.IsNullOrWhiteSpace(named) && claims?.Repos.Count == 1 ? ParseRepository(claims.Repos[0]) : null);
+        var wanted = repository is null ? "a repository it did not name" : $"{repository.Item1}/{repository.Item2}";
+        var job = claims?.JobId ?? "(none)";
 
-        var repository = ParseRepository(request.Query["repo"].FirstOrDefault());
-        if (repository == null)
+        CredentialAnswer Refuse(string code, string why, HttpStatusCode status = HttpStatusCode.Forbidden)
         {
-            // A job token answers the askpass case — the one that cannot name a repository —
-            // without consulting _defaultRepository at all. That field is a single slot on a
-            // server shared by every concurrent job, so one job's SetDefaultRepository overwrites
-            // another's; entitlement that travels with the request cannot be raced. The default
-            // stays as the fallback for requests that carry no token.
-            repository = claims != null
-                ? (claims.Repos.Count == 1 ? ParseRepository(claims.Repos[0]) : null)
-                : _defaultRepository;
+            Say(code);
+            return CredentialAnswer.Refused(why, status, code);
         }
+        // One line for every key, and never the key. It is what makes a refusal possible to explain afterwards.
+        void Say(string outcome) => _onLog?.Invoke(
+            $"GitHub key: job={job} project={(claims is null ? "(none)" : $"{claims.Owner}/{claims.Repo}")} repository={wanted} access={Access} " +
+            $"token={auth.ToString().ToLowerInvariant()} outcome={outcome}");
 
-        if (repository == null)
-        {
-            _onLog?.Invoke($"Credential unavailable (503) for host {host}: App mode is on but the request named no repository");
-            return CredentialAnswer.Refused(
-                "This runner acts as a GitHub App, which issues tokens scoped to a single repository, " +
-                "but the request did not say which one. The credential helper sends it as 'repo=owner/name' " +
-                "(git supplies the path when credential.useHttpPath is set).",
-                HttpStatusCode.ServiceUnavailable);
-        }
-
+        if (claims is null)
+            return Refuse("job_not_running", "This runner only gives a key to a job that is running, and the request carried no valid job token.");
+        if (repository is null)
+            return Refuse("not_on_the_list", string.IsNullOrWhiteSpace(named) && claims.Repos.Count > 1
+                ? "This job has more than one repository, and the request did not say which. Git says it through its credential helper when credential.useHttpPath is set."
+                : "The request did not name a repository on GitHub that this job was started for.");
         var (owner, repo) = (repository.Item1, repository.Item2);
+        if (!claims.IsEntitledTo(owner, repo))
+            return Refuse("not_on_the_list", $"{wanted} is not among the repositories this job was started for.");
 
-        var entitled = claims != null && claims.IsEntitledTo(owner, repo);
-        // Deliberately one line and deliberately loud. It is what makes a refusal diagnosable
-        // after the fact — and, when enforcement is off, what says which shapes would have been
-        // refused. It never carries the token itself, only what the token said.
-        _onLog?.Invoke(
-            $"Credential entitlement: auth={auth.ToString().ToLowerInvariant()} " +
-            $"job={(claims == null ? "(none)" : claims.JobId)} requested={owner}/{repo} " +
-            $"entitled=[{(claims == null ? "" : string.Join(" ", claims.Repos))}] " +
-            $"match={(claims == null ? "n/a" : entitled.ToString().ToLowerInvariant())} " +
-            $"enforce={EnforceEntitlement.ToString().ToLowerInvariant()}");
-
-        // A server built without a token service cannot tell a valid caller from an invalid one,
-        // so it has nothing to enforce with and refusing everything would be the wrong answer.
-        if (EnforceEntitlement && _tokenService != null && !entitled)
-        {
-            var why = claims == null
-                ? $"the request carried no valid job token ({auth.ToString().ToLowerInvariant()})"
-                : $"{owner}/{repo} is not among the repositories job {claims.JobId} was entitled to";
-            _onLog?.Invoke($"Credential refused (403) for {owner}/{repo}: {why}");
-
-            return CredentialAnswer.Refused(
-                $"This runner refuses credentials outside a job's entitlement, and {why}.",
-                HttpStatusCode.Forbidden);
-        }
-
+        var token = request.Headers.Authorization.First()!["Bearer ".Length..];
         try
         {
-            var token = await _appTokens!.GetInstallationTokenAsync(owner, repo);
-            _onLog?.Invoke($"Credential served for {owner}/{repo} as GitHub App (expires {token.ExpiresAt:u})");
-            // Revealed for the same reason as the operator token below: this response *is* the handoff.
-            return CredentialAnswer.Key(token.Token);
+            var key = await GetKeyAsync(token, owner, repo);
+            // The job may have ended while GitHub was asked.
+            if (_tokenService!.ValidateToken(token) is null)
+            {
+                _keys!.GiveBack(token);
+                return Refuse("job_not_running", "The job has ended.");
+            }
+            Say("given");
+            return CredentialAnswer.Key(key.Token) with { Expires = key.ExpiresAt };
         }
         catch (GitHubAppNotInstalledException ex)
         {
-            // Actionable and not our failure to fix: someone has to install the App on this repo.
-            _onLog?.Invoke($"Credential unavailable for {owner}/{repo}: the App is not installed. {ex.InstallUrl}");
-            return CredentialAnswer.Refused(ex.Message, HttpStatusCode.ServiceUnavailable);
+            return Refuse("not_selected_at_host", ex.Message);
         }
         catch (Exception ex)
         {
-            _onLog?.Invoke($"Credential unavailable for {owner}/{repo}: {ex.Message}");
-            return CredentialAnswer.Refused(
-                $"Could not mint a GitHub App token for {owner}/{repo}: {ex.Message}",
-                HttpStatusCode.ServiceUnavailable);
+            _onLog?.Invoke($"GitHub gave no key for {wanted}: {ex.Message}");
+            return Refuse("cannot_ask", $"There is no key for {wanted}: {ex.Message}", HttpStatusCode.ServiceUnavailable);
         }
     }
+
+    /// <summary>What a key may do in its repository: write code and pull requests.</summary>
+    private const string Access = "write";
 
     /// <summary>
     /// Why a request has no claims, kept separate from whether it has any.
@@ -635,7 +574,9 @@ public class GitCredentialServer : IAsyncDisposable
     private sealed record CredentialAnswer(HttpStatusCode Status, string? Username, string? Password, string Why)
     {
         public static CredentialAnswer Key(string password, string? username = "x-access-token") => new(HttpStatusCode.OK, username, password, "");
-        public static CredentialAnswer Refused(string why, HttpStatusCode status) => new(status, null, null, why);
+        public static CredentialAnswer Refused(string why, HttpStatusCode status, string? code = null) => new(status, null, null, why) { Code = code };
+        public string? Code { get; init; }
+        public DateTimeOffset? Expires { get; init; }
     }
 
     private async Task<CredentialAnswer> ServeOperatorLoginAsync(string host)
@@ -674,7 +615,19 @@ public class GitCredentialServer : IAsyncDisposable
             var answer = AnswerForJobRepository(request, host)
                 ?? (_appTokens != null ? await ServeAppCredentialAsync(request, host) : await ServeOperatorLoginAsync(host));
             // Revealed explicitly: this response *is* the credential handoff to git.
-            if (answer.Password is null) return Results.Problem(answer.Why, statusCode: (int)answer.Status);
+            if (answer.Password is null)
+                return Results.Problem(answer.Why, statusCode: (int)answer.Status,
+                    extensions: answer.Code is null ? null : new Dictionary<string, object?> { ["code"] = answer.Code });
+            if (answer.Expires is { } expires)
+                return Results.Json(new
+                {
+                    username = answer.Username,
+                    password = answer.Password,
+                    password_expiry_utc = expires.ToUnixTimeSeconds(),
+                    access = Access,
+                    // Who makes sure that the key cannot do more: GitHub itself.
+                    enforcedBy = "github",
+                });
             return answer.Username is null
                 ? Results.Json(new { password = answer.Password })
                 : Results.Json(new { username = answer.Username, password = answer.Password });
@@ -1051,6 +1004,7 @@ public class GitCredentialServer : IAsyncDisposable
             await _app.StopAsync();
             await _app.DisposeAsync();
         }
+        if (_keys != null) await _keys.DrainAsync(TimeSpan.FromSeconds(5));
 
         if (File.Exists(_socketPath))
             File.Delete(_socketPath);

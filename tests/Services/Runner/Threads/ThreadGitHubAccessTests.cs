@@ -391,6 +391,7 @@ public sealed class ThreadGitHubAccessTests : TestBase
 
         turn.CloneUrl.Should().Contain("ghs_acme-line").And.NotContain(Login);
         turn.GitHub.Body.Should().Contain("ghs_acme-line");
+        github.Live.Should().HaveCount(2, "the runner has one to see that the App works, and the thread keeps the one it was cloned with between its turns");
         _onJobsServer.Status.Should().Be(HttpStatusCode.Forbidden, "a turn never gets the login, wherever it asks");
         _labels![AgenticsRunnerRunCommand.GitAccessLabel].Should().Be("own-app");
         _github.Verify(x => x.GetStoredTokenAsync(It.IsAny<string?>()), Times.Never);

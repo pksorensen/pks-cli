@@ -199,8 +199,7 @@ public partial class AgenticsRunnerRunCommand
         if (ownApp && threads && _machineApps != null)
         {
             _threadGitHub = new GitCredentialServer(_githubAuth, $"{registration.Id}-threads", message => AppendCredentialLog(logPath, message),
-                _jobTokens, appTokens: _machineApps, typeSafe: _typeSafe)
-            { EnforceEntitlement = true };
+                _jobTokens, appTokens: _machineApps, typeSafe: _typeSafe);
             await _threadGitHub.StartAsync();
             if (requiresGitHub)
             {
@@ -324,7 +323,7 @@ public partial class AgenticsRunnerRunCommand
             var gitToken = SecretValue.None;
             if (IsGitHubRepository(repository.Url))
             {
-                gitToken = await runner.ResolveJobGitTokenAsync(job, github, CancellationToken.None);
+                gitToken = await runner.ResolveJobGitTokenAsync(job, github, jobToken, CancellationToken.None);
                 if (!gitToken.HasValue) throw new InvalidOperationException("this runner is not signed in to GitHub. Restart it on its machine to sign in");
             }
 
