@@ -340,9 +340,14 @@ public sealed class ThreadGitHubAccessTests : TestBase
     [InlineData("https://git.example.test/acme/line.git")]
     public async Task AnOrdinaryJob_WhoseCodeIsElsewhere_IsNotGivenTheGitHubLogin(string repository)
     {
-        var (url, _, github, _) = await RunJobAsync(repository, needs: "alp_operator");
+        var (url, _, github, hosted) = await RunJobAsync(repository, needs: "alp_operator");
 
         url.Should().NotContain(Login);
+        if (repository == HostedRepository)
+        {
+            url.Should().Contain("hosted-token");
+            hosted.Should().Contain("hosted-token");
+        }
         github.Status.Should().Be(HttpStatusCode.Forbidden);
         _github.Verify(x => x.GetStoredTokenAsync(It.IsAny<string?>()), Times.Never);
     }
