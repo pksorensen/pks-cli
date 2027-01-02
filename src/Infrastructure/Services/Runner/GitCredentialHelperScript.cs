@@ -26,7 +26,7 @@ public static class GitCredentialHelperScript
     /// having to mint anything twice. The ALP path bakes instead, because remoteEnv is not
     /// visible to the <c>docker exec</c> the job actually runs under.
     /// </summary>
-    private static string TokenPreamble(string? jobToken)
+    internal static string TokenPreamble(string? jobToken)
     {
         var baked = "";
         if (!string.IsNullOrWhiteSpace(jobToken))
@@ -99,8 +99,7 @@ public static class GitCredentialHelperScript
     /// </summary>
     public static string InstallCommandFor(string? jobToken, string? owner)
     {
-        if (!string.IsNullOrWhiteSpace(owner) && !UserShape.IsMatch(owner))
-            throw new ArgumentException("Container user name has an unexpected shape.", nameof(owner));
+        CheckUser(owner);
 
         var askpass = Encode(AskpassFor(jobToken));
         var helper = Encode(CredentialHelperFor(jobToken));
@@ -113,6 +112,12 @@ public static class GitCredentialHelperScript
             $"echo {askpass} | base64 -d > {AskpassPath} && " +
             $"echo {helper} | base64 -d > {HelperPath} && " +
             finish;
+    }
+
+    internal static void CheckUser(string? owner)
+    {
+        if (!string.IsNullOrWhiteSpace(owner) && !UserShape.IsMatch(owner))
+            throw new ArgumentException("Container user name has an unexpected shape.", nameof(owner));
     }
 
     /// <summary>

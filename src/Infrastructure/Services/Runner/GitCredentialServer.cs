@@ -182,7 +182,7 @@ public class GitCredentialServer : IAsyncDisposable
     /// managed project, i.e. a customer's site, whose prompt is the customer's own text — is not
     /// handed the operator's GitHub identity at all.
     /// </summary>
-    private IResult? AnswerForJobRepository(HttpRequest request, string host)
+    private CredentialAnswer? AnswerForJobRepository(HttpRequest request, string host)
     {
         var (_, claims) = ClassifyRequest(request);
         JobRepositoryCredential? own = null;
@@ -197,50 +197,50 @@ public class GitCredentialServer : IAsyncDisposable
             if (matches)
             {
                 _onLog?.Invoke($"Credential served for {host}/{own!.Path} with job {claims!.JobId}'s repository token");
-                return Results.Json(new { username = "x-access-token", password = own.Token });
+                return CredentialAnswer.Key(own.Token);
             }
             _onLog?.Invoke($"Credential refused (404) for {host}/{requested}: no repository token for it in job {(claims == null ? "(none)" : claims.JobId)}");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 $"No credential for {host}/{requested}. A job only gets a token for its own repository on {host}, never a GitHub token.",
-                statusCode: (int)HttpStatusCode.NotFound);
+                HttpStatusCode.NotFound);
         }
 
         if (NeverGitHub)
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: these containers never get a GitHub identity");
-            return Results.Problem("This thread's repository is not on GitHub; the runner does not hand it a GitHub identity.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+            return CredentialAnswer.Refused("This thread's repository is not on GitHub; the runner does not hand it a GitHub identity.",
+                HttpStatusCode.Forbidden);
         }
 
         if (claims != null && _boundJobs.ContainsKey(claims.JobId))
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: job {claims.JobId} is bound to a hosted repository");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 "This job's line is bound to a hosted repository; the runner does not hand it a GitHub identity.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+                HttpStatusCode.Forbidden);
         }
 
         if (claims == null && RefuseGitHubWithoutJobToken)
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: no valid job token");
-            return Results.Problem("This runner only answers a GitHub request that carries a valid job token.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+            return CredentialAnswer.Refused("This runner only answers a GitHub request that carries a valid job token.",
+                HttpStatusCode.Forbidden);
         }
 
         if (claims == null && !_boundJobs.IsEmpty)
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: no valid job token while a job bound to a hosted repository is running");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 "A job bound to a hosted repository is running on this runner, so a GitHub request without a valid job token is refused: it could be that job asking.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+                HttpStatusCode.Forbidden);
         }
 
         if (own != null)
         {
             _onLog?.Invoke($"Credential refused (403) for {host}: job {claims!.JobId}'s repository is on {own.Host}");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 $"This job's repository lives on {own.Host}; the runner does not hand it a GitHub identity.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+                HttpStatusCode.Forbidden);
         }
         return null;
     }
@@ -332,7 +332,7 @@ public class GitCredentialServer : IAsyncDisposable
     /// from a repository the runner explicitly named, never from a default that happens to be
     /// lying around.
     /// </summary>
-    private async Task<IResult> ServeAppCredentialAsync(HttpRequest request, string host)
+    private async Task<CredentialAnswer> ServeAppCredentialAsync(HttpRequest request, string host)
     {
         var (auth, claims) = ClassifyRequest(request);
 
@@ -352,11 +352,11 @@ public class GitCredentialServer : IAsyncDisposable
         if (repository == null)
         {
             _onLog?.Invoke($"Credential unavailable (503) for host {host}: App mode is on but the request named no repository");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 "This runner acts as a GitHub App, which issues tokens scoped to a single repository, " +
                 "but the request did not say which one. The credential helper sends it as 'repo=owner/name' " +
                 "(git supplies the path when credential.useHttpPath is set).",
-                statusCode: (int)HttpStatusCode.ServiceUnavailable);
+                HttpStatusCode.ServiceUnavailable);
         }
 
         var (owner, repo) = (repository.Item1, repository.Item2);
@@ -381,9 +381,9 @@ public class GitCredentialServer : IAsyncDisposable
                 : $"{owner}/{repo} is not among the repositories job {claims.JobId} was entitled to";
             _onLog?.Invoke($"Credential refused (403) for {owner}/{repo}: {why}");
 
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 $"This runner refuses credentials outside a job's entitlement, and {why}.",
-                statusCode: (int)HttpStatusCode.Forbidden);
+                HttpStatusCode.Forbidden);
         }
 
         try
@@ -391,20 +391,20 @@ public class GitCredentialServer : IAsyncDisposable
             var token = await _appTokens!.GetInstallationTokenAsync(owner, repo);
             _onLog?.Invoke($"Credential served for {owner}/{repo} as GitHub App (expires {token.ExpiresAt:u})");
             // Revealed for the same reason as the operator token below: this response *is* the handoff.
-            return Results.Json(new { username = "x-access-token", password = token.Token });
+            return CredentialAnswer.Key(token.Token);
         }
         catch (GitHubAppNotInstalledException ex)
         {
             // Actionable and not our failure to fix: someone has to install the App on this repo.
             _onLog?.Invoke($"Credential unavailable for {owner}/{repo}: the App is not installed. {ex.InstallUrl}");
-            return Results.Problem(ex.Message, statusCode: (int)HttpStatusCode.ServiceUnavailable);
+            return CredentialAnswer.Refused(ex.Message, HttpStatusCode.ServiceUnavailable);
         }
         catch (Exception ex)
         {
             _onLog?.Invoke($"Credential unavailable for {owner}/{repo}: {ex.Message}");
-            return Results.Problem(
+            return CredentialAnswer.Refused(
                 $"Could not mint a GitHub App token for {owner}/{repo}: {ex.Message}",
-                statusCode: (int)HttpStatusCode.ServiceUnavailable);
+                HttpStatusCode.ServiceUnavailable);
         }
     }
 
@@ -622,6 +622,34 @@ public class GitCredentialServer : IAsyncDisposable
         }, statusCode: 409);
     }
 
+    private const string GitHubHost = "github.com";
+
+    /// <summary>A runner that shares its owner's login lends it to git and to nothing else.</summary>
+    internal const string NoLoginForGh =
+        "This runner shares its owner's GitHub login with git only, so git push works and gh does not. "
+        + "Push the branch and open the pull request in the browser. "
+        + "For gh to work in threads, the runner's owner can give it a GitHub App: "
+        + "pks agentics runner github-access owner/project --use own-app";
+
+    /// <summary>A key, or why there is none.</summary>
+    private sealed record CredentialAnswer(HttpStatusCode Status, string? Username, string? Password, string Why)
+    {
+        public static CredentialAnswer Key(string password, string? username = "x-access-token") => new(HttpStatusCode.OK, username, password, "");
+        public static CredentialAnswer Refused(string why, HttpStatusCode status) => new(status, null, null, why);
+    }
+
+    private async Task<CredentialAnswer> ServeOperatorLoginAsync(string host)
+    {
+        var stored = await GetFreshOperatorTokenAsync(host);
+        if (stored is { IsValid: true, AccessToken.HasValue: true })
+        {
+            _onLog?.Invoke($"Credential served successfully for host: {host}");
+            return CredentialAnswer.Key(stored.AccessToken.Reveal(), username: null);
+        }
+        _onLog?.Invoke($"Credential unavailable (503) for host: {host}");
+        return CredentialAnswer.Refused("No git credential available — run 'pks github runner register' first", HttpStatusCode.ServiceUnavailable);
+    }
+
     public async Task StartAsync(CancellationToken ct = default)
     {
         Directory.CreateDirectory(_socketDir);
@@ -643,26 +671,23 @@ public class GitCredentialServer : IAsyncDisposable
             var host = request.Query["host"].FirstOrDefault() ?? "unknown";
             _onLog?.Invoke($"Credential request received for host: {host}");
 
-            if (AnswerForJobRepository(request, host) is { } jobAnswer)
-                return jobAnswer;
+            var answer = AnswerForJobRepository(request, host)
+                ?? (_appTokens != null ? await ServeAppCredentialAsync(request, host) : await ServeOperatorLoginAsync(host));
+            // Revealed explicitly: this response *is* the credential handoff to git.
+            if (answer.Password is null) return Results.Problem(answer.Why, statusCode: (int)answer.Status);
+            return answer.Username is null
+                ? Results.Json(new { password = answer.Password })
+                : Results.Json(new { username = answer.Username, password = answer.Password });
+        });
 
-            if (_appTokens != null)
-                return await ServeAppCredentialAsync(request, host);
-
-            var storedToken = await GetFreshOperatorTokenAsync(host);
-            if (storedToken is { IsValid: true, AccessToken.HasValue: true })
-            {
-                _onLog?.Invoke($"Credential served successfully for host: {host}");
-                // Revealed explicitly: this response *is* the credential handoff to git, and an
-                // anonymous object serialized with default options would quietly ship "***" and leave
-                // every push failing with an authentication error that names the wrong cause.
-                return Results.Json(new { password = storedToken.AccessToken.Reveal() });
-            }
-
-            _onLog?.Invoke($"Credential unavailable (503) for host: {host}");
-            return Results.Problem(
-                "No git credential available — run 'pks github runner register' first",
-                statusCode: (int)HttpStatusCode.ServiceUnavailable);
+        // The same question from the small gh in a container. The answer is the key and nothing else,
+        // or what to tell whoever ran gh.
+        _app.MapGet("/gh-credential", async (HttpRequest request) =>
+        {
+            var answer = AnswerForJobRepository(request, GitHubHost)
+                ?? (_appTokens != null ? await ServeAppCredentialAsync(request, GitHubHost) : CredentialAnswer.Refused(NoLoginForGh, HttpStatusCode.Forbidden));
+            if (answer.Password is null) _onLog?.Invoke($"gh got no login ({(int)answer.Status})");
+            return Results.Text(answer.Password ?? answer.Why, "text/plain", statusCode: (int)answer.Status);
         });
 
         _app.MapGet("/coolify/token", async (HttpRequest request) =>

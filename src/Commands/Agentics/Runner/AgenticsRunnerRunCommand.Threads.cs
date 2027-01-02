@@ -348,7 +348,7 @@ public partial class AgenticsRunnerRunCommand
 
         public async Task EquipAsync(string containerId, string user, string? jobToken)
         {
-            await runner.InstallGitCredentialHelperAsync(containerId, user, jobToken);
+            await runner.InstallGitCredentialHelperAsync(containerId, user, jobToken, github.ActsAsGitHubApp);
             // Only what is missing: the agent may have been told to commit as somebody else.
             foreach (var (key, value) in new[]
             {

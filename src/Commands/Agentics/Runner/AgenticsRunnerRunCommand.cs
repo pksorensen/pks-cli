@@ -1115,7 +1115,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
     /// reuse included, because the token baked into the scripts belongs to one job. Best-effort:
     /// a failure is reported and the job carries on, since many jobs never push.
     /// </summary>
-    private async Task InstallGitCredentialHelperAsync(string containerId, string? agentUser, string? jobToken)
+    private async Task InstallGitCredentialHelperAsync(string containerId, string? agentUser, string? jobToken, bool asGitHubApp)
     {
         try
         {
@@ -1142,6 +1142,30 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         {
             _console.MarkupLine($"[yellow]Warning:[/] [dim]git credential helper skipped: {ex.Message.EscapeMarkup()}[/]");
         }
+        await InstallGhAsync(containerId, agentUser, jobToken, asGitHubApp);
+    }
+
+    /// <summary>
+    /// Puts the small gh in front of the real one. It is the only login gh has when the runner acts as a
+    /// GitHub App. With the shared login it has none, and the small one says why.
+    /// </summary>
+    private async Task InstallGhAsync(string containerId, string? agentUser, string? jobToken, bool asGitHubApp)
+    {
+        string trouble;
+        try
+        {
+            var install = await _spawnerService.ExecInContainerAsync(containerId,
+                GhScript.InstallCommandFor(jobToken, agentUser, always: asGitHubApp), timeoutSeconds: 15, user: "root");
+            if (install.Success) return;
+            trouble = $"exit {install.ExitCode}: {(install.Error ?? "").Trim()}";
+        }
+        catch (Exception ex)
+        {
+            trouble = ex.Message;
+        }
+        _console.MarkupLine(asGitHubApp
+            ? $"[red]gh has no login in this container, so it cannot open pull requests: {trouble.EscapeMarkup()}[/]"
+            : $"[yellow]Warning:[/] [dim]gh will not say why it has no login: {trouble.EscapeMarkup()}[/]");
     }
 
     private async Task SeedWorkspaceTrustAsync(string containerId, string workspaceFolder, string? agentUser, CancellationToken ct)
@@ -2170,20 +2194,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             job.AgentDef?.CommitBackRepository?.Url ?? job.AgentDef?.Repository,
             job.AgentDef?.CommitBackRepository?.Token ?? job.AgentDef?.ProjectRepoToken);
 
-        // `gh` does not use git's credential helper, so the socket above does nothing for it. Left
-        // alone it authenticates from whatever happens to be in the container, which is why PRs
-        // opened by a station have been showing up authored by the operator rather than by the App.
-        // GH_TOKEN is how `gh` takes an explicit identity, and in App mode the value is the same
-        // hour-long, single-repository token git is using.
-        //
-        // Only in App mode. In operator mode this is deliberately left unset: injecting the
-        // operator's full-scope device token into every job's environment would widen what a job
-        // can reach, which is the opposite of the point.
-        if (credentialServer.ActsAsGitHubApp && jobGitToken.HasValue)
-        {
-            spawnOptions.RemoteEnv ??= new Dictionary<string, string>();
-            spawnOptions.RemoteEnv["GH_TOKEN"] = jobGitToken.Reveal();
-        }
+        ctx.ActsAsGitHubApp = credentialServer.ActsAsGitHubApp;
         var taskId = job.AgentDef?.TaskId;
         spawnOptions.AgenticsProxySocketDir = agenticsProxy.SocketDir;
         spawnOptions.OtlpProxySocketDir = otlpProxy.SocketDir;
@@ -2481,7 +2492,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, agentUser);
         _console.MarkupLine($"[dim]Agent runs as: [cyan]{(agentUser ?? "<image default>").EscapeMarkup()}[/][/]");
         // Before anything in the container uses git: a warm one still has the token of the job before.
-        await InstallGitCredentialHelperAsync(containerId, agentUser, jobToken);
+        await InstallGitCredentialHelperAsync(containerId, agentUser, jobToken, container.ActsAsGitHubApp);
 
         // 4b. Install plugins INSIDE the container at $HOME/.alp/plugins (per ADR 0003).
         // Clean slate every job so station transitions get the right tool belt without

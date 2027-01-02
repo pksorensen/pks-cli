@@ -342,7 +342,7 @@ public partial class AgenticsRunnerRunCommand
         {
             var workspaceFolder = $"/workspaces/{container.SpawnOptions!.ProjectName}";
             var agentUser = await ResolveAgentUserAsync(containerId, workspaceFolder, container.AgentUser);
-            await InstallGitCredentialHelperAsync(containerId, agentUser, container.JobToken);
+            await InstallGitCredentialHelperAsync(containerId, agentUser, container.JobToken, container.ActsAsGitHubApp);
 
             var home = await _spawnerService.ExecInContainerAsync(containerId,
                 "printf %s \"$HOME\"", timeoutSeconds: 10, user: agentUser);
@@ -552,6 +552,8 @@ public partial class AgenticsRunnerRunCommand
         public string? AgentUser { get; set; }
         public DevcontainerSpawnOptions? SpawnOptions { get; set; }
         public string? JobToken { get; set; }
+        /// <summary>Its GitHub keys are an App's, not the runner owner's login.</summary>
+        public bool ActsAsGitHubApp { get; set; }
         /// <summary>The platform's token for this job; null from a platform that issues none.</summary>
         public string? PlatformToken { get; set; }
         /// <summary>The claim response (generate-jitconfig), once the job is claimed.</summary>
