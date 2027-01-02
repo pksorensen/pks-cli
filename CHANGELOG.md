@@ -49,6 +49,19 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.59.0](https://github.com/pksorensen/pks-cli/compare/v7.58.0...v7.59.0) (2027-01-02)
+
+
+### Features
+
+* **runner:** a job has GitHub App keys of its own, one for each repository ([00e907c](https://github.com/pksorensen/pks-cli/commit/00e907c46f76e040bf24ca71b22170f4e37bb05a))
+* **runner:** gh in a job's container asks for a key itself, or says why it has none ([78175f5](https://github.com/pksorensen/pks-cli/commit/78175f54010a80a76176e5f90d4766f15de31a23))
+
+
+### Bug Fixes
+
+* **runner:** a clone asks for a GitHub credential only when it needs one ([065efbc](https://github.com/pksorensen/pks-cli/commit/065efbcbcf68df46f7f110f0d3e0c9501967ff03))
+
 ## [7.58.0](https://github.com/pksorensen/pks-cli/compare/v7.57.1...v7.58.0) (2027-01-02)
 
 
