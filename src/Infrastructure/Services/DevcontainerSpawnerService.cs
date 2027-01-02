@@ -9,6 +9,7 @@ using Microsoft.Extensions.Logging;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
 using PKS.Infrastructure.Services.Runner.Threads;
+using PKS.Infrastructure.Services.Security;
 using Spectre.Console;
 
 namespace PKS.Infrastructure.Services;
@@ -341,6 +342,7 @@ public class DevcontainerSpawnerService : IDevcontainerSpawnerService
                         options.ProjectName,
                         onProgress,
                         options.CredentialSocketPath,
+                        options.JobToken,
                         ct);
 
                     _logger.LogInformation("Repository cloned into volume");
@@ -3507,15 +3509,31 @@ DEVCONTAINER_EOF";
     }
 
     /// <summary>
-    /// Clones a Git repository directly into a Docker named volume using a short-lived alpine/git container.
-    /// No host-side git installation required; works cross-platform (Windows/Linux/macOS).
-    /// Credentials must be embedded in <paramref name="gitUrl"/> (e.g. https://x-access-token:{token}@github.com/...).
+    /// The address to clone with. One on GitHub without a credential gets the one the runner serves for
+    /// the job. Any other address is used as it is: the runner has nothing for it, and GitHub's credential
+    /// must not be sent there.
     /// </summary>
+    internal static async Task<(string Address, bool Missing)> CloneAddressAsync(string gitUrl, string? credentialSocketDir, string? jobToken)
+    {
+        if (string.IsNullOrEmpty(credentialSocketDir)
+            || !Uri.TryCreate(gitUrl, UriKind.Absolute, out var uri)
+            || uri.Scheme != Uri.UriSchemeHttps
+            || uri.UserInfo.Length > 0
+            || !uri.Host.Equals("github.com", StringComparison.OrdinalIgnoreCase))
+            return (gitUrl, false);
+
+        var token = await FetchTokenFromCredentialSocketAsync(credentialSocketDir, uri.AbsolutePath.Trim('/'), jobToken);
+        return string.IsNullOrEmpty(token)
+            ? (gitUrl, true)
+            : (GitCloneUrl.ForRepository(gitUrl, SecretValue.From(token)).Reveal()!, false);
+    }
+
     /// <summary>
     /// Queries the local GitCredentialServer Unix socket to obtain the stored OAuth access token.
+    /// It shows the job's token, as everything in the job's container does.
     /// Returns null if the socket is unavailable or the server returns an error.
     /// </summary>
-    private static async Task<string?> FetchTokenFromCredentialSocketAsync(string socketDir)
+    private static async Task<string?> FetchTokenFromCredentialSocketAsync(string socketDir, string repository, string? jobToken)
     {
         try
         {
@@ -3541,7 +3559,9 @@ DEVCONTAINER_EOF";
             };
 
             using var http = new HttpClient(handler);
-            var json = await http.GetStringAsync("http://localhost/git-credential?host=github.com");
+            if (!string.IsNullOrEmpty(jobToken))
+                http.DefaultRequestHeaders.Authorization = new System.Net.Http.Headers.AuthenticationHeaderValue("Bearer", jobToken);
+            var json = await http.GetStringAsync($"http://localhost/git-credential?host=github.com&repo={Uri.EscapeDataString(repository)}");
             var doc = System.Text.Json.JsonDocument.Parse(json);
             return doc.RootElement.TryGetProperty("password", out var pw) ? pw.GetString() : null;
         }
@@ -3596,6 +3616,11 @@ DEVCONTAINER_EOF";
         echo "empty repository - first push will create $branch"
         """;
 
+    /// <summary>
+    /// Clones a Git repository directly into a Docker named volume using a short-lived alpine/git container.
+    /// No host-side git installation required; works cross-platform (Windows/Linux/macOS).
+    /// Credentials must be embedded in <paramref name="gitUrl"/> (e.g. https://x-access-token:{token}@github.com/...).
+    /// </summary>
     private async Task CloneIntoVolumeAsync(
         string volumeName,
         string gitUrl,
@@ -3603,6 +3628,7 @@ DEVCONTAINER_EOF";
         string projectName,
         Action<string>? onProgress,
         string? credentialSocketDir = null,
+        string? jobToken = null,
         CancellationToken ct = default)
     {
         // The URL `origin` is reset to once the clone succeeds, so the credential never lands in
@@ -3613,26 +3639,9 @@ DEVCONTAINER_EOF";
         // CloneScript's scrub().
         var cleanUrl = PKS.Infrastructure.Services.Runner.GitCloneUrl.WithoutCredentials(gitUrl);
 
-        // If a credential socket is available, fetch the token and embed it in the URL.
-        // This handles private repos without requiring the caller to supply the token.
-        if (!string.IsNullOrEmpty(credentialSocketDir))
-        {
-            var token = await FetchTokenFromCredentialSocketAsync(credentialSocketDir);
-            if (!string.IsNullOrEmpty(token))
-            {
-                // Insert x-access-token into the URL (only if not already present)
-                if (!gitUrl.Contains('@'))
-                {
-                    gitUrl = System.Text.RegularExpressions.Regex.Replace(
-                        gitUrl, @"^(https?://)", $"$1x-access-token:{token}@");
-                    _logger.LogDebug("Embedded credential token into git clone URL");
-                }
-            }
-            else
-            {
-                _logger.LogWarning("Credential socket available but no token returned — clone may fail for private repos");
-            }
-        }
+        (gitUrl, var missing) = await CloneAddressAsync(gitUrl, credentialSocketDir, jobToken);
+        if (missing)
+            _logger.LogWarning("The runner gave no credential for {GitUrl}. The clone fails if the repository is private", cleanUrl);
 
         // Redact credentials from log/progress messages
         var safeUrl = System.Text.RegularExpressions.Regex.Replace(gitUrl, @"(https?://)([^@]+)@", "$1***@");
