@@ -49,6 +49,18 @@ For template-specific changes, see their respective CHANGELOG files:
 - [Claude .NET 10 Full Template](../templates/claude-dotnet-10-full/CHANGELOG.md)
 - [PKS Fullstack Template](../templates/pks-fullstack/CHANGELOG.md)
 
+## [7.58.0](https://github.com/pksorensen/pks-cli/compare/v7.57.1...v7.58.0) (2027-01-02)
+
+
+### Features
+
+* **agentics:** a project's threads can use codex through the runner's Foundry login ([8e55361](https://github.com/pksorensen/pks-cli/commit/8e55361a4b179085b659e72af5ac6b8de262f92e))
+
+
+### Bug Fixes
+
+* **agentics:** a job's token stops working when the job ends ([c23fbf2](https://github.com/pksorensen/pks-cli/commit/c23fbf29dc353f7a1dced7bb3eb255d68e191eb6))
+
 ## [7.57.1](https://github.com/pksorensen/pks-cli/compare/v7.57.0...v7.57.1) (2026-12-31)
 
 
