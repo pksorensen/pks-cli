@@ -192,6 +192,39 @@ stream_max_retries = 3";
             : normalized;
     }
 
+    /// <summary>The efforts every model codex runs on takes.</summary>
+    public static readonly IReadOnlyList<string> CommonEfforts = ["low", "medium", "high"];
+
+    private static readonly string[] OtherKinds =
+        ["image", "audio", "realtime", "transcribe", "tts", "whisper", "embedding", "gpt-3", "gpt-4", "gpt-oss", "gpt-chat"];
+
+    /// <summary>
+    /// The deployments chosen for a Foundry login that codex can run on, the default one first. By name,
+    /// which is all there is to go by: models for pictures and speech are chosen in the same list.
+    /// </summary>
+    public static IReadOnlyList<string> FoundryModels(string? defaultModel, IEnumerable<string>? enabled) =>
+        new[] { defaultModel }.Concat(enabled ?? [])
+            .Select(m => m?.Trim())
+            .Where(m => LooksLikeCodex(m) && !OtherKinds.Any(k => m!.Contains(k, StringComparison.OrdinalIgnoreCase)))
+            .Select(m => m!)
+            .Distinct(StringComparer.OrdinalIgnoreCase)
+            .ToList();
+
+    /// <summary>
+    /// The model to start codex with. A name that was asked for is used as it is. Claude's names are
+    /// defaults of a line that was made for claude, so those and no name at all give the first of
+    /// <paramref name="available"/>.
+    /// </summary>
+    public static string? ModelFor(string? model, string? tier, IReadOnlyList<string> available)
+    {
+        static bool IsClaude(string name) =>
+            name.StartsWith("claude-", StringComparison.OrdinalIgnoreCase)
+            || name.ToLowerInvariant() is "fable" or "opus" or "sonnet" or "haiku";
+
+        return new[] { model?.Trim(), tier?.Trim() }.FirstOrDefault(n => !string.IsNullOrEmpty(n) && !IsClaude(n))
+            ?? (available.Count > 0 ? available[0] : null);
+    }
+
     /// <summary>Heuristic: does this deployment name look like a Codex/GPT model worth defaulting to?</summary>
     public static bool LooksLikeCodex(string? model) =>
         !string.IsNullOrEmpty(model) &&

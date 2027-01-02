@@ -50,6 +50,10 @@ public interface IThreadContainerSetup
 
     /// <summary>Whether somebody has signed the agent in for this project.</summary>
     Task<bool> IsSignedInAsync(CancellationToken ct);
+
+    /// <summary>What is known about codex. It works through a login of the runner and is installed when
+    /// it is needed, so a container cannot tell. Null when there is nothing to say.</summary>
+    Task<HostAgent?> ProbeCodexAsync(CancellationToken ct) => Task.FromResult<HostAgent?>(null);
 }
 
 /// <summary>
@@ -402,6 +406,13 @@ public sealed class ThreadContainerWorkers(
     /// <summary>Asked in a thread's container when there is one. Before that, all that can be known is
     /// whether the project has a login, and which models the pinned vibecast has.</summary>
     public async Task<List<HostAgent>> ProbeAgentsAsync(string binary, CancellationToken ct)
+    {
+        var agents = await ProbeContainerAgentsAsync(ct);
+        if (await setup.ProbeCodexAsync(ct) is not { } codex) return agents;
+        return [.. agents.Where(a => a.Kind != codex.Kind), codex];
+    }
+
+    private async Task<List<HostAgent>> ProbeContainerAgentsAsync(CancellationToken ct)
     {
         if ((await RunningAsync(ct)).FirstOrDefault() is { } place)
         {

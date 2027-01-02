@@ -98,8 +98,27 @@ public sealed class ThreadModelsTests
         }
     }
 
+    [Fact]
+    public async Task What_the_runner_knows_about_codex_goes_next_to_what_a_container_says()
+    {
+        var root = Path.Combine(AppContext.BaseDirectory, "thread-models", Guid.NewGuid().ToString("N")[..8]);
+        try
+        {
+            using var state = ThreadLaneState.Open(root);
+            var machine = new ThreadContainerWorkers(state, new SignedIn { Codex = new("codex", null, false, "no login") }, _ => { });
+            (await machine.ProbeAgentsAsync("", CancellationToken.None)).Select(a => (a.Kind, a.Ready, a.Reason))
+                .Should().Equal(("claude", true, null), ("codex", false, "no login"));
+        }
+        finally
+        {
+            Directory.Delete(root, recursive: true);
+        }
+    }
+
     private sealed class SignedIn : IThreadContainerSetup
     {
+        public HostAgent? Codex { get; init; }
+        public Task<HostAgent?> ProbeCodexAsync(CancellationToken ct) => Task.FromResult(Codex);
         public string Folder => "/workspaces/one";
         public Task<bool> IsSignedInAsync(CancellationToken ct) => Task.FromResult(true);
         public Task<(string ContainerId, string? User)> CreateAsync(

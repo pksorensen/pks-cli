@@ -10,6 +10,7 @@ using Microsoft.Extensions.FileSystemGlobbing;
 using PKS.Infrastructure.Services;
 using PKS.Infrastructure.Services.Agent;
 using PKS.Infrastructure.Services.Agent.Chat;
+using PKS.Infrastructure.Services.Agent.Codex;
 using PKS.Infrastructure.Services.AgenticsProxy;
 using PKS.Infrastructure.Services.Models;
 using PKS.Infrastructure.Services.Runner;
@@ -2045,7 +2046,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // warm container's bind mount remains valid across job cycles within the same task.
         // Falls back to per-job dirs for legacy/jobless dispatches with no taskId.
         var taskKeyForSockets = job.AgentDef?.TaskId is { Length: > 0 } tid ? $"task-{tid}" : null;
-        var agenticsProxyOptions = ctx.AgenticsProxyOptions = await BuildAgenticsProxyOptionsAsync(job, ct);
+        var agenticsProxyOptions = ctx.AgenticsProxyOptions = await BuildAgenticsProxyOptionsAsync(job.Id, ct);
         var agenticsSocketDir = taskKeyForSockets != null
             ? Path.Combine(Path.GetTempPath(), $"pks-agentics-{taskKeyForSockets}")
             : null;
@@ -2871,22 +2872,23 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // env-key path may cover it. Harmless for claude (ignored). NOTE: a ChatGPT-login
         // (auth.json) codex account would instead need that file copied into the container —
         // an alternative not wired here (would bill against the subscription, not the API).
-        var openaiKey = Environment.GetEnvironmentVariable("OPENAI_API_KEY");
+        var openaiKey = ReadCodexVariable(OpenAiKeyVariable);
         if (!string.IsNullOrEmpty(openaiKey))
             scriptLines.AppendLine($"export OPENAI_API_KEY='{openaiKey}'");
         else if (_providerKeys is not null)
             SecretSink.AppendShellExport(scriptLines, "OPENAI_API_KEY",
                 await _providerKeys.GetKeyAsync(PKS.Infrastructure.Services.Providers.ApiKeyProvider.OpenAI));
-        var codexBaseUrl = Environment.GetEnvironmentVariable("VIBECAST_CODEX_BASE_URL");
+        var codexBaseUrl = ReadCodexVariable(CodexBaseUrlVariable);
         if (!string.IsNullOrEmpty(codexBaseUrl))
             scriptLines.AppendLine($"export VIBECAST_CODEX_BASE_URL='{codexBaseUrl}'");
         // No key of its own: codex reaches the runner's Foundry login through the same proxy as the
         // other tools, with a token that is only good for this job.
         var codexIsAgent = string.Equals(job.AgentDef?.OperatorConfig?.Agent?.Trim(), "codex", StringComparison.OrdinalIgnoreCase);
-        if (codexIsAgent && string.IsNullOrEmpty(codexBaseUrl)
-            && !scriptLines.ToString().Contains("export OPENAI_API_KEY=", StringComparison.Ordinal)
-            && FoundryResponsesHost(agenticsProxyOptions) is { } codexHost)
+        var model = job.AgentDef?.OperatorConfig?.Model;
+        if (codexIsAgent && await FindCodexFoundryHostAsync(agenticsProxyOptions) is { } codexHost)
         {
+            // The model codex takes by itself need not exist in the Foundry resource.
+            model = CodexCliConfig.ModelFor(model, job.AgentDef?.OperatorConfig?.ModelTier, await ListCodexFoundryModelsAsync());
             var codexBridgePath = $"{vibecastHome}/codex-bridge.js";
             await WriteContainerFileAsync(codexBridgePath, SocketBridgeScript(CodexBridgePort, "/var/run/pks-agentics/proxy.sock"));
             scriptLines.AppendLine($"node {codexBridgePath} > {vibecastHome}/codex-bridge.log 2>&1 &");
@@ -3033,8 +3035,8 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
         // Operator: per-station capability config (model / effort). The runner only passes the
         // resolved values through; vibecast owns the mapping to `claude --model`/`--effort`,
         // including the specific-model → tier fallback. See vibecast internal/stream/stream.go.
-        if (!string.IsNullOrWhiteSpace(job.AgentDef?.OperatorConfig?.Model))
-            scriptLines.AppendLine($"export VIBECAST_CLAUDE_MODEL='{job.AgentDef!.OperatorConfig!.Model}'");
+        if (!string.IsNullOrWhiteSpace(model))
+            scriptLines.AppendLine($"export VIBECAST_CLAUDE_MODEL={ShellSingleQuote(model)}");
         if (!string.IsNullOrWhiteSpace(job.AgentDef?.OperatorConfig?.ModelTier))
             scriptLines.AppendLine($"export VIBECAST_CLAUDE_MODEL_TIER='{job.AgentDef!.OperatorConfig!.ModelTier}'");
         if (!string.IsNullOrWhiteSpace(job.AgentDef?.OperatorConfig?.Effort))
@@ -5994,7 +5996,7 @@ public partial class AgenticsRunnerRunCommand : Command<AgenticsRunnerRunCommand
             // OTEL_RESOURCE_ATTRIBUTES so vibecast spans are correlated to this job.
             await using var otlpProxy = OtlpProxy.Start(analysisBaseUrl: agenticsBaseUrl);
 
-            var agenticsProxyOptions = await BuildAgenticsProxyOptionsAsync(job, ct);
+            var agenticsProxyOptions = await BuildAgenticsProxyOptionsAsync(job.Id, ct);
             await using var agenticsProxy = await AgenticsProxy.StartAsync(agenticsProxyOptions, _foundryAuthService, ct: ct);
             var agenticsProxyEnv = $" AGENTICS_PROXY_URL=\"http://localhost:{agenticsProxy.Port}\""
                                  + $" AGENTICS_PROXY_TOKEN=\"{agenticsProxyOptions.BootstrapToken}\"";
@@ -6773,9 +6775,9 @@ All files must be created under `{jobWorkTree}`. Do not write to parent director
         }
     }
 
-    private async Task<AgenticsProxyOptions> BuildAgenticsProxyOptionsAsync(RunnerJob job, CancellationToken ct)
+    private async Task<AgenticsProxyOptions> BuildAgenticsProxyOptionsAsync(string jobId, CancellationToken ct)
     {
-        var options = new AgenticsProxyOptions { JobId = job.Id };
+        var options = new AgenticsProxyOptions { JobId = jobId };
 
         if (!await _foundryAuthService.IsAuthenticatedAsync())
             return options;

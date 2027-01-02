@@ -134,7 +134,7 @@ public partial class AgenticsRunnerRunCommand
             Name = Environment.MachineName,
             Projects = [$"{registration.Owner}/{registration.Project}"],
             Workspaces = new() { ["project"] = new() { Folder = setup.Folder, Label = $"{registration.Owner}/{registration.Project}" } },
-            Agents = ["claude"],
+            Agents = ["claude", "codex"],
             AwakeLimit = max,
             AnyPerson = true,
             FoldersElsewhere = true,
@@ -365,6 +365,8 @@ public partial class AgenticsRunnerRunCommand
                     $"git config --global {key} >/dev/null || git config --global {key} {ShellSingleQuote(value)}", timeoutSeconds: 15, user: user);
             await runner.SeedWorkspaceTrustAsync(containerId, Folder, user, CancellationToken.None);
         }
+
+        public async Task<HostAgent?> ProbeCodexAsync(CancellationToken ct) => await runner.ProbeCodexAsync(ct);
 
         public async Task<bool> IsSignedInAsync(CancellationToken ct)
         {
